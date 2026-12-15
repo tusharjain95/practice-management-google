@@ -27,9 +27,12 @@ const nextConfig = {
       { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
     ];
     // Only widen CORS when someone deliberately names the allowed origins.
-    if (process.env.CORS_ORIGINS) {
+    // A wildcard value is ignored: this app is same-origin, and answering every
+    // origin lets any page replay a token it gets hold of.
+    const allowedOrigins = (process.env.CORS_ORIGINS || '').trim();
+    if (allowedOrigins && allowedOrigins !== '*') {
       headers.push(
-        { key: 'Access-Control-Allow-Origin', value: process.env.CORS_ORIGINS },
+        { key: 'Access-Control-Allow-Origin', value: allowedOrigins },
         { key: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, DELETE, OPTIONS' },
         { key: 'Access-Control-Allow-Headers', value: 'Authorization, Content-Type, X-Org-Id' },
         { key: 'Vary', value: 'Origin' }
