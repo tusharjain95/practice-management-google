@@ -223,6 +223,44 @@ async function main() {
   const parsedHashes = JSON.parse(exportHashes.text);
   check('password hashes still available when explicitly requested', (parsedHashes.data.users || []).some(u => !!u.passwordHash));
 
+  // ---- cron auth: header only ----
+  const cronSecret = process.env.CRON_SECRET || 'test_cron';
+  const cronQuery = await fetch(`${BASE}/api/cron/department-reminders?secret=${cronSecret}`);
+  check('cron rejects the secret in the query string', cronQuery.status === 401, cronQuery.status);
+  const cronBearer = await fetch(`${BASE}/api/cron/department-reminders`, { headers: { Authorization: `Bearer ${cronSecret}` } });
+  check('cron accepts the bearer header', cronBearer.status === 200, cronBearer.status);
+  const cronHeader = await fetch(`${BASE}/api/cron/department-reminders`, { headers: { 'x-cron-secret': cronSecret } });
+  check('cron accepts the x-cron-secret header', cronHeader.status === 200, cronHeader.status);
+  const cronNoAuth = await fetch(`${BASE}/api/cron/daily-whatsapp-roster`);
+  check('cron refuses an unauthenticated call', cronNoAuth.status === 401, cronNoAuth.status);
+
+  // ---- roster PDF link: single purpose, own key ----
+  const jwt = require('jsonwebtoken');
+  const jwtSecret = process.env.JWT_SECRET || 'test_secret';
+  const rosterKey = `${jwtSecret}:roster-pdf-link`;
+
+  const noToken = await fetch(`${BASE}/api/whatsapp/pdf-roster`);
+  check('roster PDF needs a link token', noToken.status === 400, noToken.status);
+
+  const loginTokenAsLink = await fetch(`${BASE}/api/whatsapp/pdf-roster?token=${tokenA}`);
+  check('a login token cannot be used as a roster link', loginTokenAsLink.status === 401, loginTokenAsLink.status);
+
+  const wrongKeyToken = jwt.sign({ userId: 'u-admin-a', date: '2026-12-15', scope: 'roster_pdf' }, jwtSecret, { expiresIn: '12h' });
+  const wrongKey = await fetch(`${BASE}/api/whatsapp/pdf-roster?token=${wrongKeyToken}`);
+  check('a roster-shaped token signed with the login key is refused', wrongKey.status === 401, wrongKey.status);
+
+  const unscopedToken = jwt.sign({ userId: 'u-admin-a', date: '2026-12-15' }, rosterKey, { expiresIn: '12h' });
+  const unscoped = await fetch(`${BASE}/api/whatsapp/pdf-roster?token=${unscopedToken}`);
+  check('a token without the roster scope is refused', unscoped.status === 401, unscoped.status);
+
+  const rosterToken = jwt.sign({ userId: 'u-admin-a', date: '2026-12-15', scope: 'roster_pdf' }, rosterKey, { expiresIn: '12h' });
+  const rosterPdf = await fetch(`${BASE}/api/whatsapp/pdf-roster?token=${rosterToken}`);
+  const pdfType = rosterPdf.headers.get('content-type') || '';
+  check('a proper roster link serves the PDF', rosterPdf.status === 200 && pdfType.includes('application/pdf'), `${rosterPdf.status} ${pdfType}`);
+
+  const rosterAsLogin = await api('users?scope=all', { token: rosterToken, orgId: 'org-a' });
+  check('a roster link cannot be used as a session token', rosterAsLogin.status === 401, rosterAsLogin.status);
+
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) {
     console.log('Failed checks:');

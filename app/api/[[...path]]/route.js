@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { MongoClient } from 'mongodb';
 import { getPostgresDb } from '@/lib/db/postgres';
 import { computeOrgDeletionPlan, ORG_SCOPED_COLLECTIONS } from '@/lib/orgs/deletion-plan';
+import { signRosterLink, verifyRosterLink } from '@/lib/roster-link';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -649,7 +650,12 @@ function verifyAuth(request) {
   const token = getToken(request);
   if (!token) return null;
   try {
-    return jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, JWT_SECRET);
+    // Only a session token carries an account id. Link tokens (the roster PDF)
+    // are signed with a different key and must never act as a login.
+    if (!decoded || typeof decoded.id !== 'string' || !decoded.id) return null;
+    if (decoded.scope) return null;
+    return decoded;
   } catch {
     return null;
   }
@@ -1155,13 +1161,9 @@ async function handle(request, ctx) {
         biggerTasksCount
       };
 
-      // Generate dynamic secure JWT token that expires in 24 hours to secure PDF access
+      // A short-lived link signed with its own key, scoped to this one PDF.
       const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:3000';
-      const token = jwt.sign(
-        { userId: targetUser.id, date: dateStr },
-        JWT_SECRET,
-        { expiresIn: '1d' }
-      );
+      const token = signRosterLink({ userId: targetUser.id, date: dateStr });
 
       // Construct the public URL where external APIs or internal servers can fetch the PDF
       const publicPdfUrl = `${APP_BASE_URL}/api/whatsapp/pdf-roster?token=${token}`;
@@ -1215,7 +1217,10 @@ async function handle(request, ctx) {
       }
 
       try {
-        const decodedToken = jwt.verify(token, JWT_SECRET);
+        const decodedToken = verifyRosterLink(token);
+        if (!decodedToken) {
+          return new Response('This roster link is invalid or has expired', { status: 401 });
+        }
         const { userId, date } = decodedToken;
 
         const db = await getDb();
