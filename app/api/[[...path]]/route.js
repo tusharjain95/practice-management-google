@@ -5,6 +5,7 @@ import { computeOrgDeletionPlan, ORG_SCOPED_COLLECTIONS } from '@/lib/orgs/delet
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -664,6 +665,116 @@ function logActivity(db, user, action, entity, entityId, details = {}) {
   });
 }
 
+// Fields a request body must never control on an update: they decide which
+// organisation a record belongs to and who owns it. Stripping them stops a
+// body like {"orgId": "<another org>"} from moving a record between tenants.
+const PROTECTED_RECORD_FIELDS = ['_id', 'id', 'orgId', 'createdBy', 'createdAt'];
+function withoutProtectedFields(body) {
+  const out = { ...(body || {}) };
+  for (const key of PROTECTED_RECORD_FIELDS) delete out[key];
+  return out;
+}
+
+// Random password for a newly created account when the admin did not type one.
+function generatePassword(length = 14) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$%';
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) out += chars[bytes[i] % chars.length];
+  return out;
+}
+
+// Everything a user is currently attached to inside one organisation.
+async function countUserRecords(db, userId, orgId) {
+  const [tasks, departmentTasks, leads, appointments] = await Promise.all([
+    db.collection('tasks').find({ orgId }).project({ id: 1, assignedTo: 1, assignees: 1, discussionWith: 1, _id: 0 }).toArray(),
+    db.collection('department_tasks').find({ orgId }).project({ id: 1, assignedTo: 1, assignees: 1, _id: 0 }).toArray(),
+    db.collection('leads').find({ orgId }).project({ id: 1, assignedTo: 1, _id: 0 }).toArray(),
+    db.collection('appointments').find({ orgId }).project({ id: 1, assignedUserIds: 1, _id: 0 }).toArray(),
+  ]);
+  const holds = (u) => Array.isArray(u) && u.includes(userId);
+  return {
+    tasks: tasks.filter(t => t.assignedTo === userId || holds(t.assignees) || t.discussionWith === userId).length,
+    departmentTasks: departmentTasks.filter(t => t.assignedTo === userId || holds(t.assignees)).length,
+    leads: leads.filter(l => l.assignedTo === userId).length,
+    appointments: appointments.filter(a => holds(a.assignedUserIds)).length,
+  };
+}
+
+// Moves open work from a user who is being deleted to someone who stays, so no
+// record is left pointing at an account that no longer exists.
+async function reassignUserRecords(db, fromId, toId, orgId) {
+  const summary = { tasks: 0, departmentTasks: 0, leads: 0, appointments: 0 };
+  const dedupe = (list) => list.map(a => (a === fromId ? toId : a)).filter((a, i, arr) => arr.indexOf(a) === i);
+
+  const tasks = await db.collection('tasks').find({ orgId }).project({ id: 1, assignedTo: 1, assignees: 1, discussionWith: 1, _id: 0 }).toArray();
+  for (const t of tasks) {
+    const patch = {};
+    if (t.assignedTo === fromId) patch.assignedTo = toId;
+    if (Array.isArray(t.assignees) && t.assignees.includes(fromId)) patch.assignees = dedupe(t.assignees);
+    if (t.discussionWith === fromId) patch.discussionWith = toId;
+    if (Object.keys(patch).length > 0) {
+      await db.collection('tasks').updateOne({ id: t.id, orgId }, { $set: patch });
+      summary.tasks += 1;
+    }
+  }
+
+  const departmentTasks = await db.collection('department_tasks').find({ orgId }).project({ id: 1, assignedTo: 1, assignees: 1, _id: 0 }).toArray();
+  for (const t of departmentTasks) {
+    const patch = {};
+    if (t.assignedTo === fromId) patch.assignedTo = toId;
+    if (Array.isArray(t.assignees) && t.assignees.includes(fromId)) patch.assignees = dedupe(t.assignees);
+    if (Object.keys(patch).length > 0) {
+      await db.collection('department_tasks').updateOne({ id: t.id, orgId }, { $set: patch });
+      summary.departmentTasks += 1;
+    }
+  }
+
+  const leads = await db.collection('leads').find({ orgId }).project({ id: 1, assignedTo: 1, _id: 0 }).toArray();
+  for (const l of leads) {
+    if (l.assignedTo === fromId) {
+      await db.collection('leads').updateOne({ id: l.id, orgId }, { $set: { assignedTo: toId } });
+      summary.leads += 1;
+    }
+  }
+
+  const appointments = await db.collection('appointments').find({ orgId }).project({ id: 1, assignedUserIds: 1, assignedUserNames: 1, _id: 0 }).toArray();
+  const replacement = await db.collection('users').findOne({ id: toId });
+  for (const a of appointments) {
+    if (Array.isArray(a.assignedUserIds) && a.assignedUserIds.includes(fromId)) {
+      const ids = dedupe(a.assignedUserIds);
+      const names = ids.map(id => (id === toId && replacement ? replacement.name : null)).filter(Boolean);
+      await db.collection('appointments').updateOne({ id: a.id, orgId }, { $set: { assignedUserIds: ids, assignedUserNames: names } });
+      summary.appointments += 1;
+    }
+  }
+
+  return summary;
+}
+
+// Failed sign-in throttle. Serverless instances keep their own counters, so this
+// slows password guessing down; it never blocks a correct password for long.
+const loginFailures = global._loginFailures || (global._loginFailures = new Map());
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 20;
+function loginFailureKey(request, email) {
+  const ip = (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+  return `${ip}|${String(email || '').toLowerCase().trim()}`;
+}
+function isLoginThrottled(key) {
+  const entry = loginFailures.get(key);
+  if (!entry) return false;
+  if (Date.now() - entry.first > LOGIN_WINDOW_MS) { loginFailures.delete(key); return false; }
+  return entry.count >= LOGIN_MAX_FAILURES;
+}
+function noteLoginFailure(key) {
+  const now = Date.now();
+  const entry = loginFailures.get(key);
+  if (!entry || now - entry.first > LOGIN_WINDOW_MS) loginFailures.set(key, { count: 1, first: now });
+  else entry.count += 1;
+  if (loginFailures.size > 5000) loginFailures.clear();
+}
+
 // ============ HANDLERS ============
 
 async function handle(request, ctx) {
@@ -678,10 +789,17 @@ async function handle(request, ctx) {
     // -------- AUTH --------
     if (route === 'auth/login' && method === 'POST') {
       const { email, password } = await request.json();
+      const failureKey = loginFailureKey(request, email);
+      if (isLoginThrottled(failureKey)) {
+        return json({ error: 'Too many failed sign-in attempts. Try again in a few minutes.' }, 429);
+      }
       const user = await db.collection('users').findOne({ email: (email || '').toLowerCase().trim() });
-      if (!user) return json({ error: 'Invalid credentials' }, 401);
+      if (!user) { noteLoginFailure(failureKey); return json({ error: 'Invalid credentials' }, 401); }
       const ok = await bcrypt.compare(password || '', user.passwordHash);
-      if (!ok) return json({ error: 'Invalid credentials' }, 401);
+      if (!ok) { noteLoginFailure(failureKey); return json({ error: 'Invalid credentials' }, 401); }
+      if (user.active === false) {
+        return json({ error: 'This account has been deactivated. Ask an administrator to restore it.' }, 403);
+      }
       const token = jwt.sign({ id: user.id, email: user.email, role: user.role, name: user.name }, JWT_SECRET, { expiresIn: '7d' });
       return json({
         token,
@@ -694,6 +812,7 @@ async function handle(request, ctx) {
       if (!decoded) return json({ error: 'Unauthorized' }, 401);
       const me = await db.collection('users').findOne({ id: decoded.id });
       if (!me) return json({ error: 'Unauthorized' }, 401);
+      if (me.active === false) return json({ error: 'This account has been deactivated' }, 401);
 
       if (!me.orgs || me.orgs.length === 0) {
         const defaultOrgId = uuidv4();
@@ -1326,6 +1445,8 @@ async function handle(request, ctx) {
     // Fetch the fresh user document
     const me = await db.collection('users').findOne({ id: decoded.id });
     if (!me) return json({ error: 'Unauthorized' }, 401);
+    // A deactivated account keeps no access, even with a token still in hand.
+    if (me.active === false) return json({ error: 'This account has been deactivated' }, 401);
 
     // Find or initialize organizations for this user
     if (!me.orgs || me.orgs.length === 0) {
@@ -1574,7 +1695,52 @@ async function handle(request, ctx) {
     }
 
     // -------- USERS (staff management) --------
+    // Every endpoint here is limited to organisations the caller administers.
+    // Without that check an admin of one organisation could edit, re-password
+    // or delete any account in the system just by knowing its id.
+    const adminOrgIds = (me.orgs || []).filter(o => o && o.role === 'admin').map(o => o.orgId);
+    const orgsTargetSharesThatIAdmin = (targetOrgs) =>
+      (targetOrgs || []).filter(o => o && adminOrgIds.includes(o.orgId));
+
     if (route === 'users' && method === 'GET') {
+      const scope = url.searchParams.get('scope');
+
+      // Admin view: every account, with the organisations each one belongs to.
+      if (scope === 'all') {
+        if (adminOrgIds.length === 0) return json({ error: 'Forbidden' }, 403);
+        const [allUsers, allOrgs] = await Promise.all([
+          db.collection('users').find({}).project({ passwordHash: 0, _id: 0 }).toArray(),
+          db.collection('organisations').find({}).project({ _id: 0 }).toArray(),
+        ]);
+        const orgName = new Map(allOrgs.map(o => [o.id, o.name]));
+        const list = allUsers.map(u => {
+          const memberships = (u.orgs || []).filter(Boolean).map(m => ({
+            orgId: m.orgId,
+            name: orgName.get(m.orgId) || 'Unknown organisation',
+            role: m.role || 'staff',
+            canManage: adminOrgIds.includes(m.orgId),
+          }));
+          const manageable = memberships.filter(m => m.canManage);
+          return {
+            id: u.id,
+            name: u.name || '',
+            email: u.email || '',
+            active: u.active !== false,
+            createdAt: u.createdAt || null,
+            memberships,
+            isSelf: u.id === me.id,
+            canRemove: u.id !== me.id && manageable.length > 0,
+          };
+        }).sort((a, b) => (a.name || a.email || '').localeCompare(b.name || b.email || ''));
+        return json({
+          users: list,
+          organisations: allOrgs
+            .filter(o => adminOrgIds.includes(o.id))
+            .map(o => ({ id: o.id, name: o.name })),
+          activeOrgId,
+        });
+      }
+
       const users = await db.collection('users').find({ "orgs.orgId": me.activeOrgId }).project({ passwordHash: 0, _id: 0 }).toArray();
       // Map roles specific to this organization
       const mapped = users.map(u => {
@@ -1590,21 +1756,33 @@ async function handle(request, ctx) {
       if (me.role !== 'admin') return json({ error: 'Forbidden' }, 403);
       const body = await request.json();
       if (!body.email) return json({ error: 'Email is required' }, 400);
+      const targetOrgId = body.orgId || me.activeOrgId;
+      if (!adminOrgIds.includes(targetOrgId)) {
+        return json({ error: 'You can only add users to an organisation you administer' }, 403);
+      }
       const cleanEmail = body.email.toLowerCase().trim();
+      const requestedRole = ['admin', 'manager', 'staff'].includes(body.role) ? body.role : 'staff';
       const exists = await db.collection('users').findOne({ email: cleanEmail });
-      
+
       if (exists) {
         const targetOrgs = exists.orgs || [];
-        const alreadyMember = targetOrgs.some(o => o.orgId === me.activeOrgId);
+        const alreadyMember = targetOrgs.some(o => o.orgId === targetOrgId);
         if (alreadyMember) return json({ error: 'User is already a member of this organisation' }, 400);
-        
-        targetOrgs.push({ orgId: me.activeOrgId, role: body.role || 'staff' });
+
+        targetOrgs.push({ orgId: targetOrgId, role: requestedRole });
         await db.collection('users').updateOne({ id: exists.id }, { $set: { orgs: targetOrgs } });
-        logActivity(db, me, 'add_user_to_org', 'user', exists.id, { orgId: me.activeOrgId });
-        return json({ ok: true, user: { id: exists.id, name: exists.name, email: exists.email, role: body.role || 'staff' } });
+        logActivity(db, me, 'add_user_to_org', 'user', exists.id, { orgId: targetOrgId });
+        return json({ ok: true, user: { id: exists.id, name: exists.name, email: exists.email, role: requestedRole } });
       }
 
-      const passwordHash = await bcrypt.hash(body.password || 'password123', 10);
+      // Never fall back to a shared default password. If the admin did not type
+      // one, generate a random password and return it once so they can pass it on.
+      const typedPassword = typeof body.password === 'string' ? body.password : '';
+      const initialPassword = typedPassword || generatePassword();
+      if (initialPassword.length < 6) {
+        return json({ error: 'Password must be at least 6 characters' }, 400);
+      }
+      const passwordHash = await bcrypt.hash(initialPassword, 10);
       const user = {
         id: uuidv4(),
         email: cleanEmail,
@@ -1620,19 +1798,80 @@ async function handle(request, ctx) {
         telegramNotificationsEnabled: !!body.telegramNotificationsEnabled,
         telegramDailyRosterEnabled: !!body.telegramDailyRosterEnabled,
         createdAt: new Date().toISOString(),
-        orgs: [{ orgId: me.activeOrgId, role: body.role || 'staff' }],
+        orgs: [{ orgId: targetOrgId, role: requestedRole }],
         permissions: body.permissions || {},
       };
+      // The Staff form can pick more than one organisation; honour the ones the
+      // caller actually administers.
+      if (Array.isArray(body.allowedOrgIds)) {
+        const extra = body.allowedOrgIds.filter(oid => oid !== targetOrgId && adminOrgIds.includes(oid));
+        for (const oid of extra) user.orgs.push({ orgId: oid, role: requestedRole });
+      }
       await db.collection('users').insertOne(user);
       logActivity(db, me, 'create', 'user', user.id, { name: user.name });
       const { passwordHash: _, _id, ...safe } = user;
-      return json({ user: { ...safe, role: body.role || 'staff' } });
+      return json({
+        user: { ...safe, role: requestedRole },
+        // Only present when the password was generated for the admin to hand over.
+        initialPassword: typedPassword ? null : initialPassword,
+      });
     }
+
+    // What removing this user would do, before anything is removed.
+    if (route.match(/^users\/[^/]+\/removal-preview$/) && method === 'GET') {
+      if (me.role !== 'admin') return json({ error: 'Forbidden' }, 403);
+      const id = route.split('/')[1];
+      if (id === me.id) return json({ error: 'You cannot remove your own account.' }, 400);
+      const targetUser = await db.collection('users').findOne({ id });
+      if (!targetUser) return json({ error: 'User not found' }, 404);
+
+      const targetOrgId = url.searchParams.get('orgId') || me.activeOrgId;
+      if (!adminOrgIds.includes(targetOrgId)) {
+        return json({ error: 'You can only remove users from an organisation you administer' }, 403);
+      }
+      const memberships = (targetUser.orgs || []).filter(Boolean);
+      const membershipHere = memberships.find(m => m.orgId === targetOrgId);
+      if (!membershipHere) return json({ error: 'That user is not a member of this organisation' }, 404);
+
+      const org = await db.collection('organisations').findOne({ id: targetOrgId });
+      const remainingOrgs = memberships.filter(m => m.orgId !== targetOrgId);
+      const counts = await countUserRecords(db, id, targetOrgId);
+      const candidates = await db.collection('users')
+        .find({ 'orgs.orgId': targetOrgId, id: { $ne: id } })
+        .project({ id: 1, name: 1, email: 1, _id: 0 })
+        .toArray();
+
+      return json({
+        preview: {
+          user: {
+            id: targetUser.id,
+            name: targetUser.name || '',
+            email: targetUser.email || '',
+            active: targetUser.active !== false,
+            createdAt: targetUser.createdAt || null,
+          },
+          org: org ? { id: org.id, name: org.name } : { id: targetOrgId, name: 'This organisation' },
+          role: membershipHere.role || 'staff',
+          mode: remainingOrgs.length > 0 ? 'membership_removed' : 'account_deleted',
+          remainingOrgs: remainingOrgs.map(m => ({ orgId: m.orgId, role: m.role })),
+          counts,
+          reassignCandidates: candidates.sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+          defaultReassignTo: me.id,
+        },
+      });
+    }
+
     if (route.startsWith('users/') && method === 'PUT') {
       if (me.role !== 'admin') return json({ error: 'Forbidden' }, 403);
       const id = route.split('/')[1];
       const sub = route.split('/')[2];
-      
+
+      const existingUser = await db.collection('users').findOne({ id });
+      if (!existingUser) return json({ error: 'User not found' }, 404);
+      if (orgsTargetSharesThatIAdmin(existingUser.orgs).length === 0) {
+        return json({ error: 'You can only change users in an organisation you administer' }, 403);
+      }
+
       if (sub === 'permissions') {
         const { permissions } = await request.json();
         await db.collection('users').updateOne({ id }, { $set: { permissions: permissions || {} } });
@@ -1641,8 +1880,9 @@ async function handle(request, ctx) {
       }
 
       const body = await request.json();
-      const existingUser = await db.collection('users').findOne({ id });
-      if (!existingUser) return json({ error: 'User not found' }, 404);
+      if (id === me.id && body.active === false) {
+        return json({ error: 'You cannot deactivate your own account.' }, 400);
+      }
 
       const update = {};
       if (body.name) update.name = body.name;
@@ -1663,19 +1903,26 @@ async function handle(request, ctx) {
       if (body.telegramNotificationsEnabled !== undefined) update.telegramNotificationsEnabled = !!body.telegramNotificationsEnabled;
       if (body.telegramDailyRosterEnabled !== undefined) update.telegramDailyRosterEnabled = !!body.telegramDailyRosterEnabled;
 
+      // Role changes apply to one organisation the caller administers.
+      const roleOrgId = body.orgId || me.activeOrgId;
       if (body.role) {
+        if (!adminOrgIds.includes(roleOrgId)) {
+          return json({ error: 'You can only change roles in an organisation you administer' }, 403);
+        }
         const targetOrgs = existingUser.orgs || [];
-        const orgIdx = targetOrgs.findIndex(o => o.orgId === me.activeOrgId);
+        const orgIdx = targetOrgs.findIndex(o => o.orgId === roleOrgId);
         if (orgIdx !== -1) {
-          targetOrgs[orgIdx].role = body.role;
+          targetOrgs[orgIdx].role = ['admin', 'manager', 'staff'].includes(body.role) ? body.role : targetOrgs[orgIdx].role;
           update.orgs = targetOrgs;
         }
       }
 
-      if (body.allowedOrgIds) {
+      if (Array.isArray(body.allowedOrgIds)) {
+        // A user can only be given access to organisations the caller administers.
+        const allowed = body.allowedOrgIds.filter(oid => adminOrgIds.includes(oid));
         const targetOrgs = update.orgs || existingUser.orgs || [];
         const updatedOrgs = [];
-        for (const orgId of body.allowedOrgIds) {
+        for (const orgId of allowed) {
           const existingOrg = targetOrgs.find(o => o.orgId === orgId);
           if (existingOrg) {
             updatedOrgs.push(existingOrg);
@@ -1693,18 +1940,57 @@ async function handle(request, ctx) {
     if (route.startsWith('users/') && method === 'DELETE') {
       if (me.role !== 'admin') return json({ error: 'Forbidden' }, 403);
       const id = route.split('/')[1];
+      if (id === me.id) return json({ error: 'You cannot remove your own account.' }, 400);
       const targetUser = await db.collection('users').findOne({ id });
-      if (targetUser) {
-        const remainingOrgs = (targetUser.orgs || []).filter(o => o.orgId !== me.activeOrgId);
-        if (remainingOrgs.length > 0) {
-          await db.collection('users').updateOne({ id }, { $set: { orgs: remainingOrgs } });
-          logActivity(db, me, 'remove_user_from_org', 'user', id, { orgId: me.activeOrgId });
-        } else {
-          await db.collection('users').deleteOne({ id });
-          logActivity(db, me, 'delete', 'user', id);
-        }
+      if (!targetUser) return json({ error: 'User not found' }, 404);
+
+      const body = await request.json().catch(() => ({}));
+      const targetOrgId = body.orgId || me.activeOrgId;
+      if (!adminOrgIds.includes(targetOrgId)) {
+        return json({ error: 'You can only remove users from an organisation you administer' }, 403);
       }
-      return json({ ok: true });
+      const memberships = (targetUser.orgs || []).filter(Boolean);
+      if (!memberships.some(m => m.orgId === targetOrgId)) {
+        return json({ error: 'That user is not a member of this organisation' }, 404);
+      }
+
+      // Deliberate confirmation, same shape as deleting an organisation.
+      const typedEmail = String(body.confirmEmail || '').trim().toLowerCase();
+      if (!typedEmail) {
+        return json({ error: "Type the user's email address to confirm" }, 400);
+      }
+      if (typedEmail !== String(targetUser.email || '').toLowerCase()) {
+        return json({ error: 'The email you typed does not match this user' }, 400);
+      }
+
+      const remainingOrgs = memberships.filter(m => m.orgId !== targetOrgId);
+      const org = await db.collection('organisations').findOne({ id: targetOrgId });
+
+      if (remainingOrgs.length > 0) {
+        await db.collection('users').updateOne({ id }, { $set: { orgs: remainingOrgs } });
+        logActivity(db, me, 'remove_user_from_org', 'user', id, { orgId: targetOrgId });
+        return json({
+          ok: true,
+          mode: 'membership_removed',
+          orgName: org ? org.name : null,
+          remainingOrgs: remainingOrgs.length,
+        });
+      }
+
+      // This is their only organisation, so the account goes. Hand their open
+      // work to someone who is still here first, so nothing is left pointing at
+      // a user id that no longer exists.
+      const reassignTo = body.reassignTo || me.id;
+      const reassigned = await reassignUserRecords(db, id, reassignTo, targetOrgId);
+      await db.collection('users').deleteOne({ id });
+      logActivity(db, me, 'delete', 'user', id, {
+        email: targetUser.email,
+        name: targetUser.name,
+        orgId: targetOrgId,
+        reassignedTo: reassignTo,
+        reassigned,
+      });
+      return json({ ok: true, mode: 'account_deleted', reassignedTo: reassignTo, reassigned });
     }
 
     // -------- LEADS --------
@@ -1827,7 +2113,7 @@ async function handle(request, ctx) {
       }
       const oldAssignedTo = existingLead.assignedTo;
       body.updatedAt = new Date().toISOString();
-      await db.collection('leads').updateOne({ id, orgId: me.activeOrgId }, { $set: body });
+      await db.collection('leads').updateOne({ id, orgId: me.activeOrgId }, { $set: withoutProtectedFields(body) });
       logActivity(db, me, 'update', 'lead', id, body);
 
       // Send Telegram lead reassignment notification if assignee changed
@@ -2330,7 +2616,7 @@ async function handle(request, ctx) {
         }
         body.updatedAt = new Date().toISOString();
         updatedFields = body;
-        await db.collection('tasks').updateOne({ id, orgId: me.activeOrgId }, { $set: body });
+        await db.collection('tasks').updateOne({ id, orgId: me.activeOrgId }, { $set: withoutProtectedFields(body) });
       }
       // Recurring task rollover: if marked Completed AND has recurrence, create next occurrence
       if (updatedFields.status === 'Completed') {
@@ -2793,7 +3079,7 @@ async function handle(request, ctx) {
       }
 
       body.updatedAt = new Date().toISOString();
-      await db.collection('department_tasks').updateOne({ id, orgId: me.activeOrgId }, { $set: body });
+      await db.collection('department_tasks').updateOne({ id, orgId: me.activeOrgId }, { $set: withoutProtectedFields(body) });
       logActivity(db, me, 'update', 'department_task', id, body);
 
       return json({ ok: true });
@@ -3074,6 +3360,7 @@ async function handle(request, ctx) {
         updatedByName: me.name,
       };
       delete update.id;
+      delete update.orgId;
       delete update.createdAt;
       delete update.createdBy;
       delete update.createdByName;
@@ -3429,7 +3716,7 @@ async function handle(request, ctx) {
       if (!existingClient) return json({ error: 'Not found' }, 404);
       const body = await request.json();
       if (body.openingBalance !== undefined) body.openingBalance = Number(body.openingBalance);
-      await db.collection('clients').updateOne({ id, orgId: me.activeOrgId }, { $set: body });
+      await db.collection('clients').updateOne({ id, orgId: me.activeOrgId }, { $set: withoutProtectedFields(body) });
       logActivity(db, me, 'update', 'client', id, body);
       return json({ ok: true });
     }
@@ -3724,7 +4011,7 @@ async function handle(request, ctx) {
       body.id = 'branding';
       body.orgId = me.activeOrgId;
       body.updatedAt = new Date().toISOString();
-      await db.collection('settings').updateOne({ id: 'branding', orgId: me.activeOrgId }, { $set: body }, { upsert: true });
+      await db.collection('settings').updateOne({ id: 'branding', orgId: me.activeOrgId }, { $set: withoutProtectedFields(body) }, { upsert: true });
       logActivity(db, me, 'update', 'branding', 'branding');
       return json({ ok: true });
     }
@@ -4807,7 +5094,7 @@ async function handle(request, ctx) {
     if (route === 'backup/export' && method === 'GET') {
       if (me.role !== 'admin') return json({ error: 'Forbidden — admin only' }, 403);
       const includeLogs = url.searchParams.get('includeLogs') !== 'false';
-      const includePasswords = url.searchParams.get('includePasswords') !== 'false';
+      const includePasswords = url.searchParams.get('includePasswords') === 'true';
 
       const data = {};
       const counts = {};

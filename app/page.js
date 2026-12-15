@@ -581,6 +581,7 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
     all.push({ key: 'quotations', label: 'Quotations', icon: FileText, perm: 'quotations' });
     if (user.role === 'admin') {
       all.push({ key: 'organisations', label: 'Organisations', icon: Building2, perm: 'organisations' });
+      all.push({ key: 'admin-users', label: 'Users', icon: UserCheck, perm: 'users' });
       all.push({ key: 'compliances', label: 'Compliances', icon: ClipboardCheck, perm: 'compliances' });
       all.push({ key: 'users', label: 'Staff', icon: Users, perm: 'users' });
       all.push({ key: 'branding', label: 'Branding', icon: Palette, perm: 'branding' });
@@ -739,6 +740,7 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
           {view === 'branding' && <BrandingView user={user} />}
           {view === 'compliances' && <CompliancesView user={user} />}
           {view === 'organisations' && <OrganisationsView user={user} setView={setView} onSwitchOrg={handleSwitchOrg} />}
+          {view === 'admin-users' && <AdminUsersView user={user} />}
           {view === 'backup' && <BackupView user={user} />}
         </div>
       </main>
@@ -4489,6 +4491,7 @@ function UsersView({ user }) {
   const [resetUser, setResetUser] = useState(null);
   const [permUser, setPermUser] = useState(null);
   const [orgAccessUser, setOrgAccessUser] = useState(null);
+  const [removeTarget, setRemoveTarget] = useState(null);
   const [sortField, setSortField] = useState('name');
   const [sortOrder, setSortOrder] = useState('asc');
 
@@ -4524,10 +4527,15 @@ function UsersView({ user }) {
     catch (e) { toast.error(e.message); }
   }
   useEffect(() => { load(); }, []);
-  async function del(id) {
-    if (!confirm('Delete user?')) return;
-    try { await call(`users/${id}`, { method: 'DELETE' }); toast.success('Deleted'); load(); }
-    catch (e) { toast.error(e.message); }
+  async function del(u) {
+    // Same deliberate confirmation as the Users page: show what is attached,
+    // then type the email address.
+    setRemoveTarget({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      memberships: [{ orgId: user.activeOrgId, name: '', role: u.role, canManage: true }],
+    });
   }
   return (
     <div className="space-y-4">
@@ -4565,7 +4573,7 @@ function UsersView({ user }) {
                       )}
                       <Button size="sm" variant="ghost" onClick={() => setResetUser(u)} title="Reset password"><KeyRound className="w-4 h-4 text-amber-600" /></Button>
                       <Button size="sm" variant="ghost" onClick={() => { setEditing(u); setOpen(true); }}><Edit className="w-4 h-4" /></Button>
-                      {u.id !== user.id && (<Button size="sm" variant="ghost" onClick={() => del(u.id)}><Trash2 className="w-4 h-4 text-red-500" /></Button>)}
+                      {u.id !== user.id && (<Button size="sm" variant="ghost" onClick={() => del(u)}><Trash2 className="w-4 h-4 text-red-500" /></Button>)}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -4578,6 +4586,13 @@ function UsersView({ user }) {
       {resetUser && <AdminResetPasswordDialog target={resetUser} onClose={() => setResetUser(null)} />}
       {permUser && <PermissionsDialog target={permUser} onClose={() => { setPermUser(null); load(); }} />}
       {orgAccessUser && <OrgAccessDialog target={orgAccessUser} onClose={() => { setOrgAccessUser(null); load(); }} />}
+      {removeTarget && (
+        <RemoveUserDialog
+          target={removeTarget}
+          onClose={() => setRemoveTarget(null)}
+          onRemoved={async () => { setRemoveTarget(null); toast.success('User removed'); load(); }}
+        />
+      )}
     </div>
   );
 }
@@ -9164,7 +9179,7 @@ function BackupView({ user }) {
   const { call } = useApi();
   const [exporting, setExporting] = useState(false);
   const [includeLogs, setIncludeLogs] = useState(true);
-  const [includePasswords, setIncludePasswords] = useState(true);
+  const [includePasswords, setIncludePasswords] = useState(false);
 
   const [importFile, setImportFile] = useState(null);
   const [importPayload, setImportPayload] = useState(null);
@@ -9345,7 +9360,7 @@ function BackupView({ user }) {
             <label className="flex items-center justify-between text-sm">
               <div>
                 <div className="font-medium">Include password hashes</div>
-                <div className="text-xs text-slate-500">Required to preserve user logins on the new instance</div>
+                <div className="text-xs text-slate-500">Off by default. Turn it on only to carry logins to another instance; restored users otherwise reset their password.</div>
               </div>
               <Switch checked={includePasswords} onCheckedChange={setIncludePasswords} />
             </label>
@@ -9354,7 +9369,7 @@ function BackupView({ user }) {
               {exporting ? 'Preparing backup...' : 'Download Backup (.json)'}
             </Button>
             <div className="text-xs text-slate-500 bg-slate-50 p-3 rounded-md border">
-              💡 Store this file securely. It contains sensitive information including hashed credentials.
+              💡 Store this file securely. It contains client data, and password hashes if you turned them on.
             </div>
           </CardContent>
         </Card>
@@ -10242,6 +10257,566 @@ function DeleteOrgDialog({ org, onClose, onDeleted }) {
   );
 }
 
+
+// =================== ADMIN USERS ===================
+// A single place to see every account in the practice, which organisations it
+// belongs to, and to add or remove people. Removing follows the same
+// deliberate pattern as deleting an organisation: show what will happen, then
+// make the admin type the person's email address.
+function AdminUsersView({ user }) {
+  const { call } = useApi();
+  const [users, setUsers] = useState([]);
+  const [orgs, setOrgs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+  const [orgFilter, setOrgFilter] = useState('all');
+  const [addOpen, setAddOpen] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState(null);
+
+  async function load() {
+    setLoading(true);
+    try {
+      const data = await call('users?scope=all');
+      setUsers(data.users || []);
+      setOrgs(data.organisations || []);
+    } catch (e) {
+      toast.error(e.message || 'Could not load users');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); }, [user.activeOrgId]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return users.filter(u => {
+      const memberships = u.memberships || [];
+      if (orgFilter !== 'all' && !memberships.some(m => m.orgId === orgFilter)) return false;
+      if (!q) return true;
+      const hay = [u.name, u.email, ...memberships.map(m => `${m.name} ${m.role}`)].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }, [users, query, orgFilter]);
+
+  const totals = useMemo(() => ({
+    total: users.length,
+    admins: users.filter(u => (u.memberships || []).some(m => m.role === 'admin')).length,
+    shared: users.filter(u => (u.memberships || []).length > 1).length,
+    inactive: users.filter(u => !u.active).length,
+  }), [users]);
+
+  return (
+    <div className="space-y-5">
+      <div className="animate-fade-up relative overflow-hidden rounded-2xl border border-indigo-200/60 bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 p-5 text-white shadow-xl shadow-indigo-500/20 sm:p-6 dark:border-indigo-900/60">
+        <div className="pointer-events-none absolute -right-16 -top-24 h-64 w-64 rounded-full bg-white/15 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-28 left-8 h-64 w-64 rounded-full bg-fuchsia-300/25 blur-3xl" />
+        <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-white/75">
+              <UserCheck className="h-3.5 w-3.5" /> Users
+            </div>
+            <h1 className="mt-1.5 text-2xl font-bold tracking-tight sm:text-[26px]">Everyone who can sign in</h1>
+            <p className="mt-1.5 max-w-xl text-sm text-white/80">
+              Add a person to an organisation you administer, or remove someone and hand their open work to a colleague.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 backdrop-blur-sm">
+              <div className="text-[10px] uppercase tracking-wider text-white/70">Users</div>
+              <div className="text-lg font-bold leading-tight">{totals.total}</div>
+            </div>
+            <div className="rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 backdrop-blur-sm">
+              <div className="text-[10px] uppercase tracking-wider text-white/70">Admins</div>
+              <div className="text-lg font-bold leading-tight">{totals.admins}</div>
+            </div>
+            <div className="rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 backdrop-blur-sm">
+              <div className="text-[10px] uppercase tracking-wider text-white/70">In 2+ orgs</div>
+              <div className="text-lg font-bold leading-tight">{totals.shared}</div>
+            </div>
+            <Button onClick={() => setAddOpen(true)} className="bg-white text-indigo-700 shadow-md hover:bg-white/90">
+              <Plus className="mr-1.5 h-4 w-4" /> Add user
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search by name, email or organisation"
+            className="pl-9"
+          />
+        </div>
+        <select
+          value={orgFilter}
+          onChange={(e) => setOrgFilter(e.target.value)}
+          className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+        >
+          <option value="all">All organisations</option>
+          {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+        </select>
+        <Button variant="outline" size="icon" className="h-9 w-9 shrink-0" onClick={load} title="Refresh">
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+        </Button>
+      </div>
+
+      {loading && users.length === 0 ? (
+        <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading users...
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900/40">
+          No users match that search.
+        </div>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {filtered.map(u => {
+            const initials = (u.name || u.email || '?')
+              .split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0].toUpperCase()).join('');
+            return (
+              <div
+                key={u.id}
+                className="group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-slate-900"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-sm font-bold text-white shadow-md shadow-indigo-500/25">
+                    {initials || '?'}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {u.name || u.email}
+                      </span>
+                      {u.isSelf && (
+                        <span className="shrink-0 rounded-full bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300">
+                          you
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-xs text-slate-500 dark:text-slate-400">{u.email}</div>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                    u.active
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                  }`}>
+                    {u.active ? 'active' : 'inactive'}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {(u.memberships || []).length === 0 && (
+                    <span className="rounded-md bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                      no organisation
+                    </span>
+                  )}
+                  {(u.memberships || []).map(m => (
+                    <span
+                      key={m.orgId}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium ${
+                        m.role === 'admin'
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300'
+                      }`}
+                    >
+                      {m.role === 'admin' && <ShieldCheck className="h-3 w-3" />}
+                      <span className="max-w-[130px] truncate">{m.name}</span>
+                      <span className="uppercase tracking-wide opacity-70">{m.role}</span>
+                    </span>
+                  ))}
+                </div>
+
+                <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                    {u.createdAt ? `Added ${new Date(u.createdAt).toLocaleDateString()}` : 'Added date not recorded'}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-xs text-red-500 hover:bg-red-50 hover:text-red-600 disabled:opacity-40 dark:hover:bg-red-950/40"
+                    disabled={!u.canRemove}
+                    title={u.isSelf ? 'You cannot remove your own account' : (u.canRemove ? 'Remove this user' : 'You do not administer any organisation this person belongs to')}
+                    onClick={() => setRemoveTarget(u)}
+                  >
+                    <Trash2 className="mr-1 h-3.5 w-3.5" /> Remove
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {addOpen && (
+        <AddUserDialog
+          organisations={orgs}
+          defaultOrgId={user.activeOrgId}
+          onClose={() => setAddOpen(false)}
+          onAdded={async () => { setAddOpen(false); await load(); }}
+        />
+      )}
+
+      {removeTarget && (
+        <RemoveUserDialog
+          target={removeTarget}
+          onClose={() => setRemoveTarget(null)}
+          onRemoved={async (result) => {
+            setRemoveTarget(null);
+            toast.success(
+              result.mode === 'account_deleted'
+                ? `${removeTarget.name || removeTarget.email} removed`
+                : `${removeTarget.name || removeTarget.email} removed from ${result.orgName || 'the organisation'}`
+            );
+            await load();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function AddUserDialog({ organisations, defaultOrgId, onClose, onAdded }) {
+  const { call } = useApi();
+  const [form, setForm] = useState({
+    name: '',
+    email: '',
+    role: 'staff',
+    orgId: defaultOrgId || (organisations[0] ? organisations[0].id : ''),
+    password: '',
+  });
+  const [saving, setSaving] = useState(false);
+  const [created, setCreated] = useState(null);
+
+  function set(key, value) { setForm(f => ({ ...f, [key]: value })); }
+
+  async function submit(e) {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      const data = await call('users', {
+        method: 'POST',
+        body: {
+          name: form.name.trim(),
+          email: form.email.trim(),
+          role: form.role,
+          orgId: form.orgId,
+          password: form.password || undefined,
+        },
+      });
+      if (data.initialPassword) {
+        setCreated({ email: form.email.trim(), password: data.initialPassword });
+      } else {
+        toast.success('User added');
+        await onAdded();
+      }
+    } catch (err) {
+      toast.error(err.message || 'Could not add the user');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (created) {
+    return (
+      <Dialog open onOpenChange={onClose}>
+        <DialogContent className="w-[95vw] max-w-md">
+          <DialogHeader>
+            <DialogTitle>User added</DialogTitle>
+            <DialogDescription>
+              Share this password with {created.email} over a channel you trust. It is shown once and cannot be looked up later.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label className="text-xs text-slate-500">Password</Label>
+            <div className="flex items-center gap-2">
+              <Input readOnly value={created.password} className="font-mono text-sm" onFocus={(e) => e.target.select()} />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                    navigator.clipboard.writeText(created.password).then(
+                      () => toast.success('Password copied'),
+                      () => toast.error('Could not copy. Select the text and copy it.')
+                    );
+                  }
+                }}
+              >
+                Copy
+              </Button>
+            </div>
+            <p className="text-xs text-slate-500">
+              They can change it from My Profile once they sign in.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button onClick={onAdded}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !saving) onClose(); }}>
+      <DialogContent className="w-[95vw] max-w-md">
+        <DialogHeader>
+          <DialogTitle>Add a user</DialogTitle>
+          <DialogDescription>
+            They get their own login and can only see the organisation you put them in.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="new-user-name" className="text-xs">Name</Label>
+            <Input id="new-user-name" value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="Full name" />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="new-user-email" className="text-xs">Email</Label>
+            <Input
+              id="new-user-email"
+              type="email"
+              required
+              value={form.email}
+              onChange={(e) => set('email', e.target.value)}
+              placeholder="name@example.com"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="new-user-org" className="text-xs">Organisation</Label>
+              <select
+                id="new-user-org"
+                value={form.orgId}
+                onChange={(e) => set('orgId', e.target.value)}
+                className="w-full rounded-md border border-slate-200 bg-white px-2 py-2 text-sm text-slate-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              >
+                {organisations.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="new-user-role" className="text-xs">Role</Label>
+              <select
+                id="new-user-role"
+                value={form.role}
+                onChange={(e) => set('role', e.target.value)}
+                className="w-full rounded-md border border-slate-200 bg-white px-2 py-2 text-sm capitalize text-slate-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              >
+                {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="new-user-password" className="text-xs">Password</Label>
+            <Input
+              id="new-user-password"
+              value={form.password}
+              onChange={(e) => set('password', e.target.value)}
+              placeholder="Leave blank to generate one"
+              autoComplete="new-password"
+            />
+            <p className="text-[11px] text-slate-500">
+              Leave it blank and the app makes a random password and shows it to you once.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button type="submit" disabled={saving || !form.email.trim() || !form.orgId}>
+              {saving ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> Adding</> : 'Add user'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RemoveUserDialog({ target, onClose, onRemoved }) {
+  const { call } = useApi();
+  const manageable = (target.memberships || []).filter(m => m.canManage);
+  const [orgId, setOrgId] = useState(manageable.length > 0 ? manageable[0].orgId : null);
+  const [preview, setPreview] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [typed, setTyped] = useState('');
+  const [reassignTo, setReassignTo] = useState('');
+  const [removing, setRemoving] = useState(false);
+
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    setPreview(null);
+    setLoadError('');
+    (async () => {
+      try {
+        const data = await call(`users/${target.id}/removal-preview?orgId=${encodeURIComponent(orgId)}`);
+        if (!cancelled) {
+          setPreview(data.preview);
+          setReassignTo(data.preview.defaultReassignTo || '');
+        }
+      } catch (e) {
+        if (!cancelled) setLoadError(e.message || 'Could not work out what this would remove');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [orgId, target.id]);
+
+  const email = String((preview && preview.user && preview.user.email) || target.email || '').trim();
+  const matches = typed.trim().toLowerCase() === email.toLowerCase();
+  const counts = (preview && preview.counts) || {};
+  const totalRecords = (counts.tasks || 0) + (counts.departmentTasks || 0) + (counts.leads || 0) + (counts.appointments || 0);
+  const deletingAccount = preview && preview.mode === 'account_deleted';
+
+  async function confirmRemove() {
+    if (!matches || removing || !preview) return;
+    setRemoving(true);
+    try {
+      const result = await call(`users/${target.id}`, {
+        method: 'DELETE',
+        body: {
+          orgId,
+          confirmEmail: typed.trim(),
+          reassignTo: reassignTo || undefined,
+        },
+      });
+      await onRemoved(result);
+    } catch (e) {
+      toast.error(e.message || 'Could not remove the user');
+      setRemoving(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !removing) onClose(); }}>
+      <DialogContent className="max-h-[90vh] w-[95vw] max-w-lg overflow-y-auto">
+        <DialogHeader>
+          <div className="flex items-center gap-2">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-50 dark:bg-red-950/40">
+              <AlertTriangle className="h-5 w-5 text-red-600 dark:text-red-400" />
+            </div>
+            <div>
+              <DialogTitle className="text-base">Remove {target.name || target.email}?</DialogTitle>
+              <DialogDescription className="text-xs">Check what happens below before you confirm.</DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+
+        {loadError ? (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+            {loadError}
+          </div>
+        ) : !preview ? (
+          <div className="flex items-center gap-2 py-6 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin" /> Working out what this user is attached to...
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {manageable.length > 1 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="remove-user-org" className="text-xs text-slate-600 dark:text-slate-300">Organisation</Label>
+                <select
+                  id="remove-user-org"
+                  value={orgId}
+                  onChange={(e) => { setOrgId(e.target.value); setTyped(''); }}
+                  className="w-full rounded-md border border-slate-200 bg-white px-2 py-2 text-sm text-slate-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  {manageable.map(m => <option key={m.orgId} value={m.orgId}>{m.name}</option>)}
+                </select>
+              </div>
+            )}
+
+            <div className={`rounded-xl border p-3 ${deletingAccount ? 'border-red-200/70 bg-red-50/60 dark:border-red-900/50 dark:bg-red-950/20' : 'border-emerald-200/70 bg-emerald-50/60 dark:border-emerald-900/50 dark:bg-emerald-950/20'}`}>
+              <div className={`text-xs font-semibold ${deletingAccount ? 'text-red-700 dark:text-red-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                {deletingAccount ? 'Their account is deleted permanently' : 'Their account is kept'}
+              </div>
+              <p className={`mt-1 text-xs ${deletingAccount ? 'text-red-700/90 dark:text-red-200/90' : 'text-emerald-700/90 dark:text-emerald-200/90'}`}>
+                {deletingAccount
+                  ? `${preview.user.name || preview.user.email} only belongs to ${preview.org.name}, so the login goes with the membership. This cannot be undone.`
+                  : `${preview.user.name || preview.user.email} is also in ${preview.remainingOrgs.length} other organisation${preview.remainingOrgs.length === 1 ? '' : 's'}, so only the membership of ${preview.org.name} is removed.`}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {[
+                { key: 'tasks', label: 'Tasks', icon: ListChecks },
+                { key: 'leads', label: 'Leads', icon: Target },
+                { key: 'departmentTasks', label: 'Dept tasks', icon: Landmark },
+                { key: 'appointments', label: 'Appointments', icon: CalendarCheck },
+              ].map(c => (
+                <div key={c.key} className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+                  <c.icon className="h-3.5 w-3.5 text-slate-400" />
+                  <div className="mt-1 text-lg font-bold text-slate-900 dark:text-slate-100">{counts[c.key] || 0}</div>
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">{c.label}</div>
+                </div>
+              ))}
+            </div>
+
+            {totalRecords > 0 ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="remove-user-reassign" className="text-xs text-slate-600 dark:text-slate-300">
+                  {deletingAccount ? 'Hand their work to' : 'Nothing to hand over in this organisation'}
+                </Label>
+                <select
+                  id="remove-user-reassign"
+                  value={reassignTo}
+                  onChange={(e) => setReassignTo(e.target.value)}
+                  disabled={!deletingAccount}
+                  className="w-full rounded-md border border-slate-200 bg-white px-2 py-2 text-sm text-slate-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  {(preview.reassignCandidates || []).map(c => (
+                    <option key={c.id} value={c.id}>{c.name || c.email}{c.id === preview.defaultReassignTo ? ' (you)' : ''}</option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-500">
+                  {deletingAccount
+                    ? `${totalRecords} open record${totalRecords === 1 ? '' : 's'} move to this person so nothing is left pointing at a deleted account.`
+                    : 'Their records stay with the organisation and stay assigned to them.'}
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/50 dark:text-slate-300">
+                Nothing is assigned to them in {preview.org.name}.
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="confirm-user-email" className="text-xs text-slate-600 dark:text-slate-300">
+                Type <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{email}</span> to confirm
+              </Label>
+              <Input
+                id="confirm-user-email"
+                autoFocus
+                autoComplete="off"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                placeholder={email}
+                className={typed && !matches ? 'border-red-300 focus-visible:ring-red-400' : ''}
+              />
+            </div>
+          </div>
+        )}
+
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" onClick={onClose} disabled={removing}>Cancel</Button>
+          <Button
+            type="button"
+            onClick={confirmRemove}
+            disabled={!matches || removing || !preview}
+            className="bg-red-600 text-white hover:bg-red-500"
+          >
+            {removing
+              ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> Removing</>
+              : (deletingAccount ? 'Delete user permanently' : 'Remove from organisation')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 // =================== APPOINTMENTS ===================
 function AppointmentsView({ user, viewParams = {}, setView }) {
