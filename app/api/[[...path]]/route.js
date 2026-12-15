@@ -674,6 +674,185 @@ function logActivity(db, user, action, entity, entityId, details = {}) {
 // Fields a request body must never control on an update: they decide which
 // organisation a record belongs to and who owns it. Stripping them stops a
 // body like {"orgId": "<another org>"} from moving a record between tenants.
+// -------- Branding profiles (several letterheads per organisation) --------
+// An organisation keeps a list of branding profiles: the letterhead, logo, bank
+// details and footer that print on invoices and quotations. Every document
+// records the profile it was issued with plus a copy of the printed text, so
+// reprinting an old document never quietly picks up a newer letterhead.
+const BRANDING_FIELDS = [
+  'name', 'firmName', 'firmAddress', 'firmGstin', 'firmContact', 'firmEmail', 'firmPhone',
+  'bankName', 'bankAccount', 'bankIfsc', 'upiId', 'logoBase64', 'primaryColor', 'footerText',
+];
+const BRANDING_TEXT_DEFAULTS = {
+  name: 'Default',
+  firmName: 'ABC & Associates, Chartered Accountants',
+  firmAddress: '123 Business District, Mumbai - 400001',
+  firmGstin: '27AABCU9603R1ZX',
+  firmContact: 'contact@abcca.com  |  +91 98765 43210',
+  firmEmail: 'contact@abcca.com',
+  firmPhone: '+91 98765 43210',
+  bankName: '',
+  bankAccount: '',
+  bankIfsc: '',
+  upiId: '',
+  logoBase64: '',
+  primaryColor: '#0f172a',
+  footerText: 'This is a computer-generated document.',
+};
+// 500KB of image is roughly 680KB once base64 encoded; allow a little slack.
+const MAX_LOGO_CHARS = 720 * 1024;
+
+function cleanBrandingBody(body) {
+  const src = body || {};
+  const out = {};
+  for (const key of BRANDING_FIELDS) {
+    if (src[key] !== undefined && src[key] !== null) out[key] = src[key];
+  }
+  if (out.name !== undefined) out.name = String(out.name).trim().slice(0, 80);
+  if (out.firmName !== undefined) out.firmName = String(out.firmName).trim().slice(0, 200);
+  if (out.logoBase64 !== undefined && out.logoBase64) {
+    if (typeof out.logoBase64 !== 'string' || !out.logoBase64.startsWith('data:image/')) {
+      throw new Error('The logo must be an uploaded PNG or JPG image.');
+    }
+    if (out.logoBase64.length > MAX_LOGO_CHARS) {
+      throw new Error('Logo is too large. Use an image under 500KB.');
+    }
+  }
+  if (out.primaryColor !== undefined && !/^#[0-9a-fA-F]{6}$/.test(String(out.primaryColor))) {
+    delete out.primaryColor;
+  }
+  return out;
+}
+
+// What gets copied onto a document: everything that prints, minus the logo.
+// Documents stay small, and a profile that has been used is archived rather
+// than deleted, so its logo still resolves when an old invoice is reprinted.
+function brandingSnapshotOf(profile) {
+  const snap = {};
+  for (const key of BRANDING_FIELDS) {
+    if (key === 'logoBase64') continue;
+    if (profile && profile[key] !== undefined) snap[key] = profile[key];
+  }
+  return snap;
+}
+
+function legacyBrandingProfileId(orgId) {
+  return `branding-${orgId}`;
+}
+
+// Every branding profile for one organisation. Until someone saves a profile
+// here, the single branding document the app used before is presented as the
+// default profile, so an organisation that never opens this page keeps
+// printing exactly what it printed yesterday.
+async function getBrandingProfiles(db, orgId) {
+  const stored = await db.collection('brandings').find({ orgId }).project({ _id: 0 }).toArray();
+  if (stored.length > 0) {
+    return stored.sort((a, b) => {
+      const ad = a.isDefault && !a.archived ? 1 : 0;
+      const bd = b.isDefault && !b.archived ? 1 : 0;
+      if (ad !== bd) return bd - ad;
+      if (!!a.archived !== !!b.archived) return (a.archived ? 1 : 0) - (b.archived ? 1 : 0);
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+  const legacy = await db.collection('settings').findOne({ id: 'branding', orgId }, { projection: { _id: 0 } });
+  const profile = {
+    id: legacyBrandingProfileId(orgId),
+    orgId,
+    ...BRANDING_TEXT_DEFAULTS,
+    isDefault: true,
+    archived: false,
+    createdAt: (legacy && legacy.updatedAt) || null,
+    legacy: true,
+  };
+  if (legacy) {
+    for (const key of BRANDING_FIELDS) {
+      if (legacy[key] !== undefined && legacy[key] !== '') profile[key] = legacy[key];
+    }
+    if (legacy.firmName) profile.name = legacy.firmName;
+  }
+  return [profile];
+}
+
+function pickDefaultBranding(profiles) {
+  const list = profiles || [];
+  return list.find((b) => b.isDefault && !b.archived) || list.find((b) => !b.archived) || list[0] || null;
+}
+
+async function brandingUsage(db, orgId, brandingId) {
+  if (!brandingId) return { invoices: 0, quotations: 0 };
+  const [invoices, quotations] = await Promise.all([
+    db.collection('invoices').countDocuments({ orgId, brandingId }),
+    db.collection('quotations').countDocuments({ orgId, brandingId }),
+  ]);
+  return { invoices, quotations };
+}
+
+// The profile a document should print with. A missing, archived-by-another-org
+// or foreign id falls back to this organisation's default, never to somebody
+// else's profile.
+async function resolveBrandingForWrite(db, orgId, requestedId) {
+  const profiles = await getBrandingProfiles(db, orgId);
+  const chosen = (requestedId && profiles.find((p) => p.id === requestedId)) || pickDefaultBranding(profiles);
+  return chosen;
+}
+
+// Shared save path for PUT /branding (the old single-branding endpoint) and
+// PUT /brandings/:id.
+async function saveBrandingProfile(db, me, profileId, body) {
+  const fields = cleanBrandingBody(body);
+  const profiles = await getBrandingProfiles(db, me.activeOrgId);
+  const target = profiles.find((p) => p.id === profileId);
+  if (!target) return { error: 'Branding not found', status: 404 };
+
+  let makeDefault = !!target.isDefault;
+  if (body && body.isDefault !== undefined) {
+    if (body.isDefault) makeDefault = true;
+    // Only allow dropping the default flag when another profile already holds it.
+    else makeDefault = profiles.some((p) => p.id !== target.id && p.isDefault && !p.archived);
+  }
+  if (makeDefault) {
+    for (const p of profiles) {
+      if (p.id !== target.id && p.isDefault && !p.legacy) {
+        await db.collection('brandings').updateOne(
+          { id: p.id, orgId: me.activeOrgId },
+          { $set: { isDefault: false } }
+        );
+      }
+    }
+  }
+
+  const stamp = { updatedAt: new Date().toISOString(), updatedBy: me.id };
+  if (target.legacy) {
+    // First edit of the pre-existing single branding: store it as a real profile.
+    const doc = { id: target.id, orgId: me.activeOrgId, ...BRANDING_TEXT_DEFAULTS };
+    for (const key of BRANDING_FIELDS) {
+      if (target[key] !== undefined) doc[key] = target[key];
+    }
+    Object.assign(doc, fields, {
+      isDefault: true,
+      archived: false,
+      createdAt: new Date().toISOString(),
+      createdBy: me.id,
+      createdByName: me.name || me.email || '',
+      ...stamp,
+    });
+    await db.collection('brandings').insertOne(doc);
+    logActivity(db, me, 'update', 'branding', doc.id, { name: doc.name });
+    return { profile: doc };
+  }
+
+  const update = { ...fields, ...stamp };
+  if (makeDefault) update.isDefault = true;
+  await db.collection('brandings').updateOne({ id: target.id, orgId: me.activeOrgId }, { $set: update });
+  logActivity(db, me, 'update', 'branding', target.id, { name: fields.name || target.name });
+  const fresh = await db.collection('brandings').findOne(
+    { id: target.id, orgId: me.activeOrgId },
+    { projection: { _id: 0 } }
+  );
+  return { profile: fresh };
+}
+
 const PROTECTED_RECORD_FIELDS = ['_id', 'id', 'orgId', 'createdBy', 'createdAt'];
 function withoutProtectedFields(body) {
   const out = { ...(body || {}) };
@@ -3306,10 +3485,13 @@ async function handle(request, ctx) {
       const subtotal = (body.services || []).reduce((s, it) => s + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
       const gstAmount = body.gstApplicable ? +(subtotal * 0.18).toFixed(2) : 0;
       const total = +(subtotal + gstAmount).toFixed(2);
+      const chosenBranding = await resolveBrandingForWrite(db, me.activeOrgId, body.brandingId);
       const quote = {
         id: uuidv4(),
         orgId: me.activeOrgId,
         quotationNumber,
+        brandingId: chosenBranding ? chosenBranding.id : null,
+        brandingSnapshot: chosenBranding ? brandingSnapshotOf(chosenBranding) : null,
         clientName: body.clientName,
         companyName: body.companyName || '',
         clientAddress: body.clientAddress || '',
@@ -3322,10 +3504,10 @@ async function handle(request, ctx) {
         total,
         validUntil: body.validUntil || '',
         terms: body.terms || 'Payment due within 15 days. Quotation valid for 30 days from issue date.',
-        firmName: body.firmName || 'ABC & Associates, Chartered Accountants',
-        firmAddress: body.firmAddress || '123 Business District, Mumbai - 400001',
-        firmGstin: body.firmGstin || '27AABCU9603R1ZX',
-        firmContact: body.firmContact || 'contact@abcca.com  |  +91 98765 43210',
+        firmName: body.firmName || (chosenBranding && chosenBranding.firmName) || 'ABC & Associates, Chartered Accountants',
+        firmAddress: body.firmAddress || (chosenBranding && chosenBranding.firmAddress) || '123 Business District, Mumbai - 400001',
+        firmGstin: body.firmGstin || (chosenBranding && chosenBranding.firmGstin) || '27AABCU9603R1ZX',
+        firmContact: body.firmContact || (chosenBranding && chosenBranding.firmContact) || 'contact@abcca.com  |  +91 98765 43210',
         createdAt: new Date().toISOString(),
         createdBy: me.id,
         createdByName: me.name,
@@ -3369,6 +3551,17 @@ async function handle(request, ctx) {
       delete update.createdAt;
       delete update.createdBy;
       delete update.createdByName;
+      // Same rule as invoices: the letterhead only changes when one is picked.
+      delete update.brandingSnapshot;
+      if (body.brandingId) {
+        const chosen = await resolveBrandingForWrite(db, me.activeOrgId, body.brandingId);
+        if (chosen) {
+          update.brandingId = chosen.id;
+          update.brandingSnapshot = brandingSnapshotOf(chosen);
+        }
+      } else {
+        delete update.brandingId;
+      }
       await db.collection('quotations').updateOne({ id, orgId: me.activeOrgId }, { $set: update });
       logActivity(db, me, 'update', 'quotation', id, { quotationNumber: existing.quotationNumber });
       const fresh = await db.collection('quotations').findOne({ id, orgId: me.activeOrgId }, { projection: { _id: 0 } });
@@ -3777,10 +3970,13 @@ async function handle(request, ctx) {
       const subtotal = (body.items || []).reduce((s, it) => s + (Number(it.rate) || 0) * (Number(it.qty) || 1), 0);
       const gstAmount = body.gstApplicable ? +(subtotal * 0.18).toFixed(2) : 0;
       const total = +(subtotal + gstAmount).toFixed(2);
+      const chosenBranding = await resolveBrandingForWrite(db, me.activeOrgId, body.brandingId);
       const inv = {
         id: uuidv4(),
         orgId: me.activeOrgId,
         invoiceNumber,
+        brandingId: chosenBranding ? chosenBranding.id : null,
+        brandingSnapshot: chosenBranding ? brandingSnapshotOf(chosenBranding) : null,
         clientId: body.clientId || null,
         clientName: body.clientName,
         companyName: body.companyName || '',
@@ -3846,6 +4042,18 @@ async function handle(request, ctx) {
       delete updateData.invoiceNumber;
       delete updateData.createdAt;
       delete updateData.createdBy;
+      // The branding a document was issued with is only replaced when the
+      // caller explicitly picks one; an unrelated edit keeps the letterhead.
+      delete updateData.brandingSnapshot;
+      if (body.brandingId) {
+        const chosen = await resolveBrandingForWrite(db, me.activeOrgId, body.brandingId);
+        if (chosen) {
+          updateData.brandingId = chosen.id;
+          updateData.brandingSnapshot = brandingSnapshotOf(chosen);
+        }
+      } else {
+        delete updateData.brandingId;
+      }
 
       await db.collection('invoices').updateOne({ id, orgId: me.activeOrgId }, { $set: updateData });
       logActivity(db, me, 'update', 'invoice', id);
@@ -3989,35 +4197,193 @@ async function handle(request, ctx) {
       return json({ ok: true });
     }
 
-    // -------- BRANDING (single doc per org) --------
-    if (route === 'branding' && method === 'GET') {
-      const b = await db.collection('settings').findOne({ id: 'branding', orgId: me.activeOrgId }, { projection: { _id: 0 } });
-      return json({ branding: b || {
-        id: 'branding',
+    // -------- BRANDING PROFILES (several per organisation) --------
+    if (route === 'brandings' && method === 'GET') {
+      const profiles = await getBrandingProfiles(db, me.activeOrgId);
+      const withUsage = [];
+      for (const p of profiles) {
+        const usage = p.legacy ? { invoices: 0, quotations: 0 } : await brandingUsage(db, me.activeOrgId, p.id);
+        withUsage.push({ ...p, usage });
+      }
+      const def = pickDefaultBranding(withUsage);
+      return json({ brandings: withUsage, defaultBrandingId: def ? def.id : null });
+    }
+
+    if (route === 'brandings' && method === 'POST') {
+      if (me.role !== 'admin') {
+        return json({ error: 'Only an admin of this organisation can add a branding' }, 403);
+      }
+      const body = await request.json().catch(() => ({}));
+      let fields;
+      try {
+        fields = cleanBrandingBody(body);
+      } catch (e) {
+        return json({ error: e.message }, 400);
+      }
+      if (!fields.name) {
+        return json({ error: 'Give this branding a name so it can be picked later' }, 400);
+      }
+      // Profiles as they stand, including the single letterhead this app used
+      // before branding became a list. The first time a second branding is
+      // added, that existing letterhead is stored as a profile too, so it does
+      // not vanish from the picker the moment a new one arrives.
+      let existing = await getBrandingProfiles(db, me.activeOrgId);
+      if (existing.length === 1 && existing[0].legacy) {
+        const legacyProfile = existing[0];
+        const materialised = Object.assign({ id: legacyProfile.id, orgId: me.activeOrgId }, BRANDING_TEXT_DEFAULTS);
+        for (const key of BRANDING_FIELDS) {
+          if (legacyProfile[key] !== undefined) materialised[key] = legacyProfile[key];
+        }
+        materialised.isDefault = true;
+        materialised.archived = false;
+        materialised.createdAt = legacyProfile.createdAt || new Date().toISOString();
+        materialised.createdBy = me.id;
+        materialised.createdByName = me.name || me.email || '';
+        await db.collection('brandings').insertOne(materialised);
+        existing = [materialised];
+      }
+      const activeExisting = existing.filter((p) => !p.archived);
+      const profile = {
+        id: uuidv4(),
         orgId: me.activeOrgId,
-        firmName: 'ABC & Associates, Chartered Accountants',
-        firmAddress: '123 Business District, Mumbai - 400001',
-        firmGstin: '27AABCU9603R1ZX',
-        firmContact: 'contact@abcca.com  |  +91 98765 43210',
-        firmEmail: 'contact@abcca.com',
-        firmPhone: '+91 98765 43210',
-        bankName: '',
-        bankAccount: '',
-        bankIfsc: '',
-        upiId: '',
-        logoBase64: '',
-        primaryColor: '#0f172a',
-        footerText: 'This is a computer-generated document.',
-      } });
+        ...BRANDING_TEXT_DEFAULTS,
+        ...fields,
+        // The first profile in an organisation is always the default.
+        isDefault: activeExisting.length === 0 ? true : !!body.isDefault,
+        archived: false,
+        createdAt: new Date().toISOString(),
+        createdBy: me.id,
+        createdByName: me.name || me.email || '',
+      };
+      if (profile.isDefault) {
+        for (const p of existing) {
+          if (p.isDefault) {
+            await db.collection('brandings').updateOne(
+              { id: p.id, orgId: me.activeOrgId },
+              { $set: { isDefault: false } }
+            );
+          }
+        }
+      }
+      await db.collection('brandings').insertOne(profile);
+      logActivity(db, me, 'create', 'branding', profile.id, { name: profile.name });
+      return json({ ok: true, branding: profile });
+    }
+
+    if (route.startsWith('brandings/') && route.endsWith('/deletion-preview') && method === 'GET') {
+      if (me.role !== 'admin') return json({ error: 'Forbidden' }, 403);
+      const id = route.split('/')[1];
+      const profiles = await getBrandingProfiles(db, me.activeOrgId);
+      const target = profiles.find((p) => p.id === id);
+      if (!target) return json({ error: 'Branding not found' }, 404);
+      const usage = target.legacy ? { invoices: 0, quotations: 0 } : await brandingUsage(db, me.activeOrgId, id);
+      const inUse = usage.invoices + usage.quotations > 0;
+      const remaining = profiles.filter((p) => !p.archived && p.id !== id);
+      const willArchive = inUse || !!target.legacy;
+      const nextDefault = remaining.find((p) => p.isDefault) || pickDefaultBranding(remaining);
+      return json({
+        preview: {
+          branding: {
+            id: target.id,
+            name: target.name,
+            firmName: target.firmName,
+            isDefault: !!target.isDefault,
+            legacy: !!target.legacy,
+          },
+          usage,
+          inUse,
+          action: willArchive ? 'archive' : 'delete',
+          isDefault: !!target.isDefault,
+          newDefaultName: target.isDefault && remaining.length ? (nextDefault ? nextDefault.name : null) : null,
+          remainingCount: remaining.length,
+          blocked: remaining.length === 0
+            ? 'This is the only branding in this organisation. Add another one before removing it.'
+            : null,
+        },
+      });
+    }
+
+    if (route.startsWith('brandings/') && method === 'PUT') {
+      if (me.role !== 'admin') {
+        return json({ error: 'Only an admin of this organisation can change a branding' }, 403);
+      }
+      const id = route.split('/')[1];
+      const body = await request.json().catch(() => ({}));
+      let result;
+      try {
+        result = await saveBrandingProfile(db, me, id, body);
+      } catch (e) {
+        return json({ error: e.message }, 400);
+      }
+      if (result.error) return json({ error: result.error }, result.status || 400);
+      return json({ ok: true, branding: result.profile });
+    }
+
+    if (route.startsWith('brandings/') && method === 'DELETE') {
+      if (me.role !== 'admin') {
+        return json({ error: 'Only an admin of this organisation can remove a branding' }, 403);
+      }
+      const id = route.split('/')[1];
+      const profiles = await getBrandingProfiles(db, me.activeOrgId);
+      const target = profiles.find((p) => p.id === id);
+      if (!target) return json({ error: 'Branding not found' }, 404);
+
+      const remaining = profiles.filter((p) => !p.archived && p.id !== id);
+      if (remaining.length === 0) {
+        return json({ error: 'Keep at least one branding in this organisation. Add another one first.' }, 400);
+      }
+      const usage = target.legacy ? { invoices: 0, quotations: 0 } : await brandingUsage(db, me.activeOrgId, id);
+      const inUse = usage.invoices + usage.quotations > 0;
+
+      let outcome = 'deleted';
+      if (inUse || target.legacy) {
+        // Documents still point at this profile: keep it so reprints keep their
+        // letterhead, but take it out of the picker.
+        await db.collection('brandings').updateOne(
+          { id: target.id, orgId: me.activeOrgId },
+          { $set: { archived: true, isDefault: false, archivedAt: new Date().toISOString(), archivedBy: me.id } }
+        );
+        outcome = 'archived';
+      } else {
+        await db.collection('brandings').deleteOne({ id: target.id, orgId: me.activeOrgId });
+      }
+
+      if (!remaining.some((p) => p.isDefault)) {
+        const next = pickDefaultBranding(remaining);
+        if (next) {
+          await db.collection('brandings').updateOne(
+            { id: next.id, orgId: me.activeOrgId },
+            { $set: { isDefault: true } }
+          );
+        }
+      }
+      logActivity(db, me, outcome === 'archived' ? 'archive' : 'delete', 'branding', target.id, {
+        name: target.name,
+        usage,
+      });
+      return json({ ok: true, outcome, usage, promotedDefaultId: (!remaining.some((p) => p.isDefault) ? (pickDefaultBranding(remaining) || {}).id || null : null) });
+    }
+
+    // -------- BRANDING (the original single-branding endpoint) --------
+    // Kept working: it now reads and writes the organisation's default profile.
+    if (route === 'branding' && method === 'GET') {
+      const profiles = await getBrandingProfiles(db, me.activeOrgId);
+      const def = pickDefaultBranding(profiles) || { ...BRANDING_TEXT_DEFAULTS };
+      return json({ branding: { ...BRANDING_TEXT_DEFAULTS, ...def }, defaultBrandingId: def.id || null });
     }
     if (route === 'branding' && method === 'PUT') {
       if (me.role !== 'admin') return json({ error: 'Forbidden' }, 403);
-      const body = await request.json();
-      body.id = 'branding';
-      body.orgId = me.activeOrgId;
-      body.updatedAt = new Date().toISOString();
-      await db.collection('settings').updateOne({ id: 'branding', orgId: me.activeOrgId }, { $set: withoutProtectedFields(body) }, { upsert: true });
-      logActivity(db, me, 'update', 'branding', 'branding');
+      const body = await request.json().catch(() => ({}));
+      const profiles = await getBrandingProfiles(db, me.activeOrgId);
+      const def = pickDefaultBranding(profiles);
+      if (!def) return json({ error: 'No branding to update' }, 400);
+      let result;
+      try {
+        result = await saveBrandingProfile(db, me, def.id, body);
+      } catch (e) {
+        return json({ error: e.message }, 400);
+      }
+      if (result.error) return json({ error: result.error }, result.status || 400);
       return json({ ok: true });
     }
 
@@ -5092,7 +5458,7 @@ async function handle(request, ctx) {
     // Collections that are part of a full backup
     const BACKUP_COLLECTIONS = [
       'users', 'leads', 'tasks', 'clients', 'invoices',
-      'payments', 'quotations', 'compliances', 'settings', 'activity_logs',
+      'payments', 'quotations', 'compliances', 'brandings', 'settings', 'activity_logs',
     ];
 
     // GET /api/backup/export -> returns a JSON file with all data (scoped to active org)

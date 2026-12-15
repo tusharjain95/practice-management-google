@@ -66,6 +66,82 @@ function useApi() {
   return { call };
 }
 
+// ---------- Branding profiles ----------
+// An organisation can keep several letterheads (one for each firm it bills
+// under, say). Every invoice and quotation stores the profile it was issued
+// with plus a copy of the printed text, so reprinting an old document keeps
+// the letterhead it went out with even after the default changes.
+function brandingDefaults() {
+  return {
+    name: 'Default',
+    firmName: 'ABC & Associates, Chartered Accountants',
+    firmAddress: '123 Business District, Mumbai - 400001',
+    firmGstin: '27AABCU9603R1ZX',
+    firmContact: 'contact@abcca.com  |  +91 98765 43210',
+    firmEmail: 'contact@abcca.com',
+    firmPhone: '+91 98765 43210',
+    bankName: '',
+    bankAccount: '',
+    bankIfsc: '',
+    upiId: '',
+    logoBase64: '',
+    primaryColor: '#0f172a',
+    footerText: 'This is a computer-generated document.',
+  };
+}
+
+// Starting values for a new branding: the letterhead already in use, with the
+// name left blank so the admin names the new one.
+function brandingTemplateFrom(profile) {
+  const out = brandingDefaults();
+  if (!profile) return { ...out, name: '' };
+  Object.keys(out).forEach((k) => {
+    if (k !== 'name' && profile[k] !== undefined && profile[k] !== null) out[k] = profile[k];
+  });
+  out.name = '';
+  return out;
+}
+
+function activeBrandingProfiles(profiles) {
+  return (Array.isArray(profiles) ? profiles : []).filter(b => b && !b.archived);
+}
+
+function defaultBrandingProfile(profiles) {
+  const active = activeBrandingProfiles(profiles);
+  return active.find(b => b.isDefault) || active[0] || null;
+}
+
+// What a document should print with: its own snapshot first, then the profile
+// it names, then the organisation default.
+function resolveDocBranding(doc, profiles) {
+  const list = Array.isArray(profiles) ? profiles : [];
+  const liveDefault = defaultBrandingProfile(list) || list[0] || null;
+  const named = doc && doc.brandingId ? list.find(b => b.id === doc.brandingId) : null;
+  const live = named || liveDefault;
+  const snapshot = (doc && doc.brandingSnapshot) || null;
+  const base = snapshot ? { ...(live || {}), ...snapshot } : (live || {});
+  // Quotations carry their own editable copy of the firm details.
+  const ownFirm = doc && (doc.firmName || doc.firmGstin || doc.firmContact || doc.firmAddress) ? {
+    firmName: doc.firmName || base.firmName,
+    firmAddress: doc.firmAddress || base.firmAddress,
+    firmGstin: doc.firmGstin || base.firmGstin,
+    firmContact: doc.firmContact || base.firmContact,
+  } : {};
+  return {
+    ...brandingDefaults(),
+    ...base,
+    ...ownFirm,
+    logoBase64: (live && live.logoBase64) || (snapshot && snapshot.logoBase64) || '',
+  };
+}
+
+function hexToRgb(hex, fallback = [15, 23, 42]) {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(String(hex || '').trim());
+  if (!m) return fallback;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 async function exportToExcel(rows, filename) {
   const XLSX = await import('xlsx');
   const ws = XLSX.utils.json_to_sheet(rows);
@@ -79,8 +155,9 @@ async function generateQuotationPDF(q, branding = {}) {
   const autoTable = (await import('jspdf-autotable')).default;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
+  const accent = hexToRgb(branding.primaryColor);
 
-  doc.setFillColor(15, 23, 42);
+  doc.setFillColor(accent[0], accent[1], accent[2]);
   doc.rect(0, 0, pageW, 90, 'F');
   if (branding.logoBase64) {
     try { doc.addImage(branding.logoBase64, 'PNG', 40, 18, 56, 56); } catch {}
@@ -96,7 +173,7 @@ async function generateQuotationPDF(q, branding = {}) {
   doc.text(q.firmContact || '', xOff, 70);
   if (q.firmGstin) doc.text(`GSTIN: ${q.firmGstin}`, xOff, 82);
 
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(accent[0], accent[1], accent[2]);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(22);
   doc.text('QUOTATION', pageW - 40, 130, { align: 'right' });
@@ -131,7 +208,7 @@ async function generateQuotationPDF(q, branding = {}) {
     head: [['#', 'Service', 'Description', 'Qty', 'Rate', 'Amount']],
     body: rows,
     theme: 'striped',
-    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+    headStyles: { fillColor: accent, textColor: 255, fontStyle: 'bold' },
     styles: { fontSize: 9, cellPadding: 6 },
     columnStyles: {
       0: { cellWidth: 28 },
@@ -152,7 +229,7 @@ async function generateQuotationPDF(q, branding = {}) {
     doc.text(`INR ${q.gstAmount.toLocaleString('en-IN')}`, pageW - 40, endY + 30, { align: 'right' });
     endY += 16;
   }
-  doc.setDrawColor(15, 23, 42);
+  doc.setDrawColor(accent[0], accent[1], accent[2]);
   doc.setLineWidth(1);
   doc.line(boxX, endY + 36, pageW - 40, endY + 36);
   doc.setFont('helvetica', 'bold');
@@ -4198,7 +4275,7 @@ function TaskDetail({ task, users, currentUser, onClose, onChanged }) {
 function Quotations({ user, viewParams = {}, setView }) {
   const { call } = useApi();
   const [items, setItems] = useState([]);
-  const [branding, setBranding] = useState({});
+  const [brandings, setBrandings] = useState([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [sortField, setSortField] = useState('quotationNumber');
@@ -4242,11 +4319,11 @@ function Quotations({ user, viewParams = {}, setView }) {
     try {
       const [d, b] = await Promise.all([
         call(`quotations?page=${currentPage}&limit=25`),
-        call('branding')
+        call('brandings')
       ]);
       setItems(d.quotations || []);
       setTotalItems(d.total || 0);
-      setBranding(b.branding || {});
+      setBrandings(b.brandings || []);
       if (viewParams.openId) {
         let f = (d.quotations || []).find(x => x.id === viewParams.openId);
         if (f) {
@@ -4318,7 +4395,7 @@ function Quotations({ user, viewParams = {}, setView }) {
                   <TableCell className="text-right">
                     <div className="flex gap-1 justify-end">
                       <Button size="sm" variant="ghost" onClick={() => { setEditing(q); setOpen(true); }} title="Edit"><Edit className="w-4 h-4" /></Button>
-                      <Button size="sm" variant="ghost" onClick={() => generateQuotationPDF(q, branding)} title="Download PDF"><FileDown className="w-4 h-4 text-indigo-600" /></Button>
+                      <Button size="sm" variant="ghost" onClick={() => generateQuotationPDF(q, resolveDocBranding(q, brandings))} title="Download PDF"><FileDown className="w-4 h-4 text-indigo-600" /></Button>
                       {user.role !== 'staff' && (<Button size="sm" variant="ghost" onClick={() => deleteQ(q.id)}><Trash2 className="w-4 h-4 text-red-500" /></Button>)}
                     </div>
                   </TableCell>
@@ -4336,14 +4413,16 @@ function Quotations({ user, viewParams = {}, setView }) {
           />
         </CardContent>
       </Card>
-      {open && <QuotationForm initial={editing} onClose={() => { setOpen(false); setEditing(null); setView('quotations', {}); }} onSaved={(q) => { setOpen(false); setEditing(null); setView('quotations', {}); load(); generateQuotationPDF(q, branding); }} />}
+      {open && <QuotationForm initial={editing} brandings={brandings} onClose={() => { setOpen(false); setEditing(null); setView('quotations', {}); }} onSaved={(q) => { setOpen(false); setEditing(null); setView('quotations', {}); load(); generateQuotationPDF(q, resolveDocBranding(q, brandings)); }} />}
     </div>
   );
 }
 
-function QuotationForm({ initial, onClose, onSaved }) {
+function QuotationForm({ initial, brandings = [], onClose, onSaved }) {
   const { call } = useApi();
+  const startProfile = defaultBrandingProfile(brandings);
   const [f, setF] = useState(initial ? {
+    brandingId: initial.brandingId || '',
     clientName: initial.clientName || '',
     companyName: initial.companyName || '',
     clientAddress: initial.clientAddress || '',
@@ -4358,28 +4437,52 @@ function QuotationForm({ initial, onClose, onSaved }) {
     firmGstin: initial.firmGstin || '',
     firmContact: initial.firmContact || '',
   } : {
+    brandingId: startProfile ? startProfile.id : '',
     clientName: '', companyName: '', clientAddress: '', clientEmail: '', clientPhone: '',
     services: [{ name: 'GST Return Filing (Monthly)', description: 'Monthly GST return filing & reconciliation', qty: 12, price: 2500 }],
     gstApplicable: true,
     validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
     terms: 'Payment due within 15 days. Quotation valid for 30 days from issue date. All prices in INR.',
-    firmName: '', firmAddress: '', firmGstin: '', firmContact: '',
+    firmName: startProfile ? startProfile.firmName || '' : '',
+    firmAddress: startProfile ? startProfile.firmAddress || '' : '',
+    firmGstin: startProfile ? startProfile.firmGstin || '' : '',
+    firmContact: startProfile ? startProfile.firmContact || '' : '',
   });
   const [saving, setSaving] = useState(false);
 
+  // The default profile arrives with the parent's data; fill the letterhead
+  // fields from it the first time it is available on a new quotation.
   useEffect(() => {
-    if (initial) return; // don't override branding on edit
-    call('branding').then(d => {
-      const b = d.branding || {};
-      setF(prev => ({
-        ...prev,
-        firmName: prev.firmName || b.firmName || 'ABC & Associates, Chartered Accountants',
-        firmAddress: prev.firmAddress || b.firmAddress || '',
-        firmGstin: prev.firmGstin || b.firmGstin || '',
-        firmContact: prev.firmContact || b.firmContact || '',
-      }));
-    }).catch(() => {});
-  }, []);
+    if (initial) return; // an existing quotation keeps what it was issued with
+    const p = defaultBrandingProfile(brandings);
+    if (!p) return;
+    setF(prev => ({
+      ...prev,
+      brandingId: prev.brandingId || p.id,
+      firmName: prev.firmName || p.firmName || '',
+      firmAddress: prev.firmAddress || p.firmAddress || '',
+      firmGstin: prev.firmGstin || p.firmGstin || '',
+      firmContact: prev.firmContact || p.firmContact || '',
+    }));
+  }, [brandings.length]);
+
+  function pickBranding(id) {
+    const p = (brandings || []).find(b => b.id === id);
+    setF(prev => ({
+      ...prev,
+      brandingId: id,
+      firmName: p ? p.firmName || '' : prev.firmName,
+      firmAddress: p ? p.firmAddress || '' : prev.firmAddress,
+      firmGstin: p ? p.firmGstin || '' : prev.firmGstin,
+      firmContact: p ? p.firmContact || '' : prev.firmContact,
+    }));
+  }
+
+  const pickerProfiles = (() => {
+    const active = activeBrandingProfiles(brandings);
+    const current = f.brandingId ? (brandings || []).find(b => b.id === f.brandingId) : null;
+    return current && !active.some(b => b.id === current.id) ? [...active, current] : active;
+  })();
   function updateService(i, k, v) {
     const arr = [...f.services]; arr[i] = { ...arr[i], [k]: v }; setF({ ...f, services: arr });
   }
@@ -4461,6 +4564,23 @@ function QuotationForm({ initial, onClose, onSaved }) {
           </div>
           <div className="rounded-lg border p-4 bg-slate-50">
             <div className="font-semibold mb-3">Firm & Terms</div>
+            {pickerProfiles.length > 0 && (
+              <div className="mb-3">
+                <Field label="Branding (letterhead on the PDF)">
+                  <Select value={f.brandingId || (defaultBrandingProfile(brandings) || {}).id || ''} onValueChange={pickBranding}>
+                    <SelectTrigger><SelectValue placeholder="Choose a branding" /></SelectTrigger>
+                    <SelectContent>
+                      {pickerProfiles.map(p => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.name}{p.isDefault ? ' (default)' : ''}{p.archived ? ' — no longer offered' : ''} · {p.firmName}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <p className="text-xs text-slate-500 mt-1">Fills the firm details below from that letterhead. Anything you change here applies to this quotation only.</p>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <Field label="Firm Name"><Input value={f.firmName} onChange={e => setF({ ...f, firmName: e.target.value })} /></Field>
               <Field label="Firm GSTIN"><Input value={f.firmGstin} onChange={e => setF({ ...f, firmGstin: e.target.value })} /></Field>
@@ -5286,7 +5406,7 @@ function ClientLedger({ clientId, onClose, user }) {
   const [adjOpen, setAdjOpen] = useState(false);
   const [viewInvoice, setViewInvoice] = useState(null);
   const [editInvoice, setEditInvoice] = useState(null);
-  const [branding, setBranding] = useState({});
+  const [brandings, setBrandings] = useState([]);
 
   async function load() {
     try { setData(await call(`clients/${clientId}/ledger`)); } catch (e) { toast.error(e.message); }
@@ -5294,7 +5414,7 @@ function ClientLedger({ clientId, onClose, user }) {
 
   useEffect(() => { load(); }, [clientId]);
   useEffect(() => {
-    call('branding').then(b => setBranding(b.branding || {})).catch(() => {});
+    call('brandings').then(b => setBrandings(b.brandings || [])).catch(() => {});
   }, []);
 
   async function deleteAdj(id) {
@@ -5408,7 +5528,7 @@ function ClientLedger({ clientId, onClose, user }) {
                               size="sm"
                               variant="ghost"
                               className="h-7 w-7 p-0 text-slate-400 hover:text-indigo-600"
-                              onClick={() => generateInvoicePDF(invObj || { id: e.id, invoiceNumber: e.label.replace('Invoice ', ''), clientName: c.name, total: e.debit }, branding)}
+                              onClick={() => generateInvoicePDF(invObj || { id: e.id, invoiceNumber: e.label.replace('Invoice ', ''), clientName: c.name, total: e.debit }, resolveDocBranding(invObj || null, brandings))}
                               title="Download Invoice PDF"
                             >
                               <FileDown className="w-3.5 h-3.5" />
@@ -5433,7 +5553,7 @@ function ClientLedger({ clientId, onClose, user }) {
           <InvoiceViewModal
             invoice={typeof viewInvoice === 'object' && viewInvoice.items ? viewInvoice : null}
             invoiceId={typeof viewInvoice === 'object' ? viewInvoice.id : viewInvoice}
-            branding={branding}
+            brandings={brandings}
             onClose={() => setViewInvoice(null)}
             onEdit={(invToEdit) => {
               setViewInvoice(null);
@@ -5449,12 +5569,12 @@ function ClientLedger({ clientId, onClose, user }) {
           <InvoiceForm
             invoiceToEdit={editInvoice}
             clients={[c]}
-            branding={branding}
+            brandings={brandings}
             onClose={() => setEditInvoice(null)}
             onSaved={(inv) => {
               setEditInvoice(null);
               load();
-              generateInvoicePDF(inv, branding);
+              generateInvoicePDF(inv, resolveDocBranding(inv, brandings));
             }}
           />
         )}
@@ -5463,9 +5583,9 @@ function ClientLedger({ clientId, onClose, user }) {
           <InvoiceForm
             initialClientId={clientId}
             clients={[c]}
-            branding={branding}
+            brandings={brandings}
             onClose={() => setInvoiceOpen(false)}
-            onSaved={(inv) => { setInvoiceOpen(false); load(); generateInvoicePDF(inv, branding); }}
+            onSaved={(inv) => { setInvoiceOpen(false); load(); generateInvoicePDF(inv, resolveDocBranding(inv, brandings)); }}
           />
         )}
         {adjOpen && (
@@ -5716,13 +5836,14 @@ async function generateInvoicePDF(inv, branding = {}) {
   const autoTable = (await import('jspdf-autotable')).default;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
+  const accent = hexToRgb(branding.primaryColor);
 
   const firmName = branding.firmName || 'ABC & Associates';
   const firmAddr = branding.firmAddress || '';
   const firmContact = branding.firmContact || '';
   const firmGstin = branding.firmGstin || '';
 
-  doc.setFillColor(15, 23, 42);
+  doc.setFillColor(accent[0], accent[1], accent[2]);
   doc.rect(0, 0, pageW, 90, 'F');
   // Logo
   if (branding.logoBase64) {
@@ -5735,7 +5856,7 @@ async function generateInvoicePDF(inv, branding = {}) {
   doc.text(firmContact, branding.logoBase64 ? 108 : 40, 70);
   if (firmGstin) doc.text(`GSTIN: ${firmGstin}`, branding.logoBase64 ? 108 : 40, 82);
 
-  doc.setTextColor(15, 23, 42); doc.setFont('helvetica', 'bold'); doc.setFontSize(22);
+  doc.setTextColor(accent[0], accent[1], accent[2]); doc.setFont('helvetica', 'bold'); doc.setFontSize(22);
   doc.text('TAX INVOICE', pageW - 40, 130, { align: 'right' });
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
   doc.text(`No: ${inv.invoiceNumber}`, pageW - 40, 148, { align: 'right' });
@@ -5764,7 +5885,7 @@ async function generateInvoicePDF(inv, branding = {}) {
     head: [['#', 'Item', 'Description', 'Qty', 'Rate', 'Amount']],
     body: rows,
     theme: 'striped',
-    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+    headStyles: { fillColor: accent, textColor: 255, fontStyle: 'bold' },
     styles: { fontSize: 9, cellPadding: 6 },
     columnStyles: { 0: { cellWidth: 28 }, 3: { halign: 'center', cellWidth: 40 }, 4: { halign: 'right', cellWidth: 80 }, 5: { halign: 'right', cellWidth: 90 } },
   });
@@ -5791,7 +5912,7 @@ async function generateInvoicePDF(inv, branding = {}) {
     doc.setFont('helvetica', 'bold'); doc.setTextColor(220, 0, 0);
     doc.text('Balance Due:', boxX, endY + 86);
     doc.text(`INR ${inv.dueAmount.toLocaleString('en-IN')}`, pageW - 40, endY + 86, { align: 'right' });
-    doc.setTextColor(15, 23, 42);
+    doc.setTextColor(accent[0], accent[1], accent[2]);
     endY += 32;
   }
 
@@ -5830,7 +5951,7 @@ function InvoicesView({ user, viewParams = {}, setView }) {
   const [payOpen, setPayOpen] = useState(null);
   const [viewInvoiceModal, setViewInvoiceModal] = useState(null);
   const [editInvoiceModal, setEditInvoiceModal] = useState(null);
-  const [branding, setBranding] = useState({});
+  const [brandings, setBrandings] = useState([]);
 
   const [page, setPage] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
@@ -5840,8 +5961,8 @@ function InvoicesView({ user, viewParams = {}, setView }) {
       let url = `invoices?page=${currentPage}&limit=25`;
       if (statusFilter !== 'all') url += `&status=${statusFilter}`;
 
-      const [i, c, b] = await Promise.all([call(url), call('clients'), call('branding')]);
-      setInvoices(i.invoices || []); setClients(c.clients || []); setBranding(b.branding || {});
+      const [i, c, b] = await Promise.all([call(url), call('clients'), call('brandings')]);
+      setInvoices(i.invoices || []); setClients(c.clients || []); setBrandings(b.brandings || []);
       setTotalItems(i.total || 0);
 
       if (viewParams.openId) {
@@ -5986,7 +6107,7 @@ function InvoicesView({ user, viewParams = {}, setView }) {
                   <TableCell className="text-right">
                     <Button size="sm" variant="ghost" onClick={() => setViewInvoiceModal(i)} title="View"><Eye className="w-4 h-4 text-indigo-600" /></Button>
                     <Button size="sm" variant="ghost" onClick={() => setEditInvoiceModal(i)} title="Edit"><Edit className="w-4 h-4 text-slate-600" /></Button>
-                    <Button size="sm" variant="ghost" onClick={() => generateInvoicePDF(i, branding)} title="PDF"><FileDown className="w-4 h-4 text-slate-600" /></Button>
+                    <Button size="sm" variant="ghost" onClick={() => generateInvoicePDF(i, resolveDocBranding(i, brandings))} title="PDF"><FileDown className="w-4 h-4 text-slate-600" /></Button>
                     {i.status !== 'Paid' && (
                       <Button size="sm" variant="ghost" onClick={() => setPayOpen(i)} title="Record payment"><Wallet className="w-4 h-4 text-emerald-600" /></Button>
                     )}
@@ -6009,7 +6130,7 @@ function InvoicesView({ user, viewParams = {}, setView }) {
       {viewInvoiceModal && (
         <InvoiceViewModal
           invoice={viewInvoiceModal}
-          branding={branding}
+          brandings={brandings}
           onClose={() => setViewInvoiceModal(null)}
           onEdit={(inv) => { setViewInvoiceModal(null); setEditInvoiceModal(inv); }}
           onRecordPayment={(inv) => { setViewInvoiceModal(null); setPayOpen(inv); }}
@@ -6019,18 +6140,18 @@ function InvoicesView({ user, viewParams = {}, setView }) {
         <InvoiceForm
           invoiceToEdit={editInvoiceModal}
           clients={clients}
-          branding={branding}
+          brandings={brandings}
           onClose={() => setEditInvoiceModal(null)}
-          onSaved={(inv) => { setEditInvoiceModal(null); load(); generateInvoicePDF(inv, branding); }}
+          onSaved={(inv) => { setEditInvoiceModal(null); load(); generateInvoicePDF(inv, resolveDocBranding(inv, brandings)); }}
         />
       )}
-      {open && <InvoiceForm clients={clients} branding={branding} onClose={() => setOpen(false)} onSaved={(inv) => { setOpen(false); load(); generateInvoicePDF(inv, branding); }} />}
+      {open && <InvoiceForm clients={clients} brandings={brandings} onClose={() => setOpen(false)} onSaved={(inv) => { setOpen(false); load(); generateInvoicePDF(inv, resolveDocBranding(inv, brandings)); }} />}
       {payOpen && <PaymentForm clientId={payOpen.clientId} client={{ name: payOpen.clientName }} invoices={[payOpen]} onClose={() => { setPayOpen(null); setView('invoices', {}); }} onSaved={() => { setPayOpen(null); setView('invoices', {}); load(); }} />}
     </div>
   );
 }
 
-function InvoiceViewModal({ invoiceId, invoice: initialInvoice, branding, onClose, onEdit, onRecordPayment }) {
+function InvoiceViewModal({ invoiceId, invoice: initialInvoice, brandings = [], onClose, onEdit, onRecordPayment }) {
   const { call } = useApi();
   const [inv, setInv] = useState(initialInvoice || null);
   const [loading, setLoading] = useState(!initialInvoice || !initialInvoice.items);
@@ -6164,9 +6285,14 @@ function InvoiceViewModal({ invoiceId, invoice: initialInvoice, branding, onClos
         </div>
 
         <DialogFooter className="flex flex-wrap gap-2 sm:justify-between items-center border-t pt-3">
-          <Button variant="outline" size="sm" onClick={() => generateInvoicePDF(inv, branding)}>
-            <FileDown className="w-4 h-4 mr-2 text-indigo-600" />Download PDF
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => generateInvoicePDF(inv, resolveDocBranding(inv, brandings))}>
+              <FileDown className="w-4 h-4 mr-2 text-indigo-600" />Download PDF
+            </Button>
+            <span className="hidden text-[11px] text-slate-400 sm:inline">
+              Letterhead: {resolveDocBranding(inv, brandings).name}
+            </span>
+          </div>
 
           <div className="flex gap-2">
             {inv.status !== 'Paid' && onRecordPayment && (
@@ -6187,12 +6313,14 @@ function InvoiceViewModal({ invoiceId, invoice: initialInvoice, branding, onClos
   );
 }
 
-function InvoiceForm({ clients = [], branding, initialClientId, invoiceToEdit, onClose, onSaved }) {
+function InvoiceForm({ clients = [], brandings = [], initialClientId, invoiceToEdit, onClose, onSaved }) {
   const { call } = useApi();
   const [clientList, setClientList] = useState(clients || []);
+  const startProfile = defaultBrandingProfile(brandings);
   const [f, setF] = useState({
     id: invoiceToEdit?.id,
     invoiceNumber: invoiceToEdit?.invoiceNumber,
+    brandingId: invoiceToEdit?.brandingId || (startProfile ? startProfile.id : ''),
     clientId: invoiceToEdit?.clientId || initialClientId || '',
     clientName: invoiceToEdit?.clientName || '',
     companyName: invoiceToEdit?.companyName || '',
@@ -6234,6 +6362,7 @@ function InvoiceForm({ clients = [], branding, initialClientId, invoiceToEdit, o
         setF({
           id: invoiceToEdit.id,
           invoiceNumber: invoiceToEdit.invoiceNumber,
+          brandingId: invoiceToEdit.brandingId || (startProfile ? startProfile.id : ''),
           clientId: invoiceToEdit.clientId || initialClientId || '',
           clientName: invoiceToEdit.clientName || '',
           companyName: invoiceToEdit.companyName || '',
@@ -6271,6 +6400,16 @@ function InvoiceForm({ clients = [], branding, initialClientId, invoiceToEdit, o
   const subtotal = f.items.reduce((s, it) => s + (Number(it.rate) || 0) * (Number(it.qty) || 1), 0);
   const gstAmount = f.gstApplicable ? +(subtotal * 0.18).toFixed(2) : 0;
   const total = +(subtotal + gstAmount).toFixed(2);
+
+  const pickerProfiles = (() => {
+    const active = activeBrandingProfiles(brandings);
+    const current = f.brandingId ? (brandings || []).find(b => b.id === f.brandingId) : null;
+    return current && !active.some(b => b.id === current.id) ? [...active, current] : active;
+  })();
+  const invoiceBrandingPreview = resolveDocBranding(
+    { brandingId: f.brandingId, brandingSnapshot: invoiceToEdit && invoiceToEdit.brandingId === f.brandingId ? invoiceToEdit.brandingSnapshot : null },
+    brandings
+  );
 
   async function submit(e) {
     e.preventDefault();
@@ -6348,6 +6487,32 @@ function InvoiceForm({ clients = [], branding, initialClientId, invoiceToEdit, o
               </div>
             </div>
           </div>
+          <div className="rounded-lg border p-4 bg-slate-50">
+            <div className="font-semibold mb-3">Branding</div>
+            {pickerProfiles.length > 0 ? (
+              <>
+                <Field label="Letterhead on the PDF">
+                  <Select value={f.brandingId || (defaultBrandingProfile(brandings) || {}).id || ''} onValueChange={v => setF({ ...f, brandingId: v })}>
+                    <SelectTrigger><SelectValue placeholder="Choose a branding" /></SelectTrigger>
+                    <SelectContent>
+                      {pickerProfiles.map(p => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.name}{p.isDefault ? ' (default)' : ''}{p.archived ? ' — no longer offered' : ''} · {p.firmName}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <p className="text-xs text-slate-500 mt-1">
+                  Prints {invoiceBrandingPreview.firmName}
+                  {invoiceBrandingPreview.firmGstin ? ` · GSTIN ${invoiceBrandingPreview.firmGstin}` : ''}
+                  {invoiceBrandingPreview.bankName ? ` · Bank ${invoiceBrandingPreview.bankName}` : ''}
+                </p>
+              </>
+            ) : (
+              <p className="text-xs text-slate-500">No branding set up yet. Add one under Branding in the sidebar.</p>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Due Date"><Input type="date" value={f.dueDate} onChange={e => setF({ ...f, dueDate: e.target.value })} /></Field>
             <Field label="Notes"><Input value={f.notes} onChange={e => setF({ ...f, notes: e.target.value })} placeholder="Optional notes for invoice" /></Field>
@@ -6363,77 +6528,487 @@ function InvoiceForm({ clients = [], branding, initialClientId, invoiceToEdit, o
 }
 
 // =================== BRANDING ===================
+// Several letterheads per organisation. An invoice or quotation picks one when
+// it is created and keeps it, so reprinting an old document never changes the
+// name, address or GSTIN it was issued under.
 function BrandingView({ user }) {
   const { call } = useApi();
-  const [b, setB] = useState(null);
-  const [saving, setSaving] = useState(false);
+  const [profiles, setProfiles] = useState(null);
+  const [defaultId, setDefaultId] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(false);
 
   async function load() {
-    try { setB((await call('branding')).branding); } catch (e) { toast.error(e.message); }
+    setLoading(true);
+    try {
+      const d = await call('brandings');
+      setProfiles(d.brandings || []);
+      setDefaultId(d.defaultBrandingId || null);
+      setLoadError('');
+    } catch (e) {
+      setLoadError(e.message || 'Could not load branding');
+      setProfiles([]);
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { load(); }, []);
+
+  async function makeDefault(p) {
+    setBusyId(p.id);
+    try {
+      await call(`brandings/${p.id}`, { method: 'PUT', body: { isDefault: true } });
+      toast.success(`"${p.name}" is now the default for new invoices and quotations`);
+      await load();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const list = profiles || [];
+  const active = activeBrandingProfiles(list);
+  const archived = list.filter(p => p.archived);
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Branding"
+        subtitle="Letterheads for invoices and quotations. Each organisation keeps its own list."
+        action={
+          <Button onClick={() => setEditing({ create: true })}>
+            <Plus className="w-4 h-4 mr-2" /> New branding
+          </Button>
+        }
+      />
+
+      <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 text-xs text-indigo-900 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-200">
+        <div className="flex items-start gap-2">
+          <Sparkles className="w-4 h-4 mt-0.5 shrink-0" />
+          <div>
+            <span className="font-semibold">One branding is the default</span> for new invoices and quotations, and you can pick a
+            different one on any document. A document that has already been issued keeps the letterhead it went out with, even if
+            you change the default later.
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <span className="text-xs text-slate-500 dark:text-slate-400">
+          {active.length} in use{archived.length ? ` · ${archived.length} kept for reprints` : ''}
+        </span>
+        <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+        </Button>
+      </div>
+
+      {loadError ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          {loadError}
+        </div>
+      ) : profiles === null ? (
+        <div className="grid gap-4 md:grid-cols-2">
+          {[0, 1].map(i => (
+            <div key={i} className="h-52 animate-pulse rounded-2xl border border-slate-200/70 bg-slate-100/70 dark:border-slate-800 dark:bg-slate-800/40" />
+          ))}
+        </div>
+      ) : list.length === 0 ? (
+        <Card className="border-dashed">
+          <CardContent className="flex flex-col items-center justify-center gap-2 py-14 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 flex items-center justify-center">
+              <Palette className="w-6 h-6 text-indigo-500" />
+            </div>
+            <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">No branding yet</div>
+            <div className="max-w-sm text-xs text-slate-500 dark:text-slate-400">
+              Add your firm letterhead once, and it prints on every invoice and quotation.
+            </div>
+            <Button size="sm" className="mt-2" onClick={() => setEditing({ create: true })}>
+              <Plus className="w-4 h-4 mr-1.5" /> New branding
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {list.map((p, i) => {
+            const isDefault = p.id === defaultId || (p.isDefault && !p.archived);
+            const usage = p.usage || { invoices: 0, quotations: 0 };
+            return (
+              <div
+                key={p.id}
+                className={`animate-fade-up relative overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all duration-300 dark:bg-slate-900 ${
+                  p.archived
+                    ? 'border-slate-200/60 opacity-80 dark:border-slate-800'
+                    : isDefault
+                      ? 'border-indigo-300 ring-1 ring-indigo-200 dark:border-indigo-800 dark:ring-indigo-900'
+                      : 'border-slate-200/80 dark:border-slate-800'
+                }`}
+                style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
+                      {p.logoBase64
+                        ? <img src={p.logoBase64} alt="" className="max-h-full max-w-full object-contain" />
+                        : <Palette className="w-5 h-5 text-slate-400" />}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100" title={p.name}>{p.name || 'Untitled branding'}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        {isDefault && (
+                          <span className="flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                            <CheckCheck className="w-3 h-3" /> Default
+                          </span>
+                        )}
+                        {p.archived && (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                            Kept for reprints
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center">
+                    <Button
+                      variant="ghost" size="icon"
+                      className="h-8 w-8 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                      title="Edit branding"
+                      onClick={() => setEditing(p)}
+                    >
+                      <Edit className="w-4 h-4" />
+                    </Button>
+                    <Button
+                      variant="ghost" size="icon"
+                      className="h-8 w-8 text-red-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                      title={active.length <= 1 ? 'Keep at least one branding' : 'Remove branding'}
+                      disabled={active.length <= 1 && !p.archived}
+                      onClick={() => setDeleteTarget(p)}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="mt-3 space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
+                  <div className="font-medium text-slate-800 dark:text-slate-200">{p.firmName || 'No firm name'}</div>
+                  {p.firmGstin && <div>GSTIN {p.firmGstin}</div>}
+                  {p.firmContact && <div className="truncate">{p.firmContact}</div>}
+                  {(p.bankName || p.upiId) && (
+                    <div className="truncate text-slate-500 dark:text-slate-400">
+                      {[p.bankName, p.upiId ? `UPI ${p.upiId}` : ''].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                    {usage.invoices} invoice{usage.invoices === 1 ? '' : 's'} · {usage.quotations} quotation{usage.quotations === 1 ? '' : 's'}
+                  </span>
+                  {!p.archived && !isDefault ? (
+                    <Button
+                      size="sm" variant="outline" className="h-7 text-xs"
+                      disabled={busyId === p.id}
+                      onClick={() => makeDefault(p)}
+                    >
+                      {busyId === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Make default'}
+                    </Button>
+                  ) : isDefault && !p.archived ? (
+                    <span className="flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                      <CheckCheck className="w-3.5 h-3.5" /> Used for new documents
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">Archived</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {editing && (
+        <BrandingFormDialog
+          initial={editing.create ? null : editing}
+          template={editing.create ? defaultBrandingProfile(list) : null}
+          onClose={() => setEditing(null)}
+          onSaved={async () => { setEditing(null); await load(); }}
+        />
+      )}
+      {deleteTarget && (
+        <DeleteBrandingDialog
+          profile={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDone={async () => { setDeleteTarget(null); await load(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function BrandingFormDialog({ initial, template, onClose, onSaved }) {
+  const { call } = useApi();
+  const [f, setF] = useState(() => ({
+    ...brandingTemplateFrom(initial ? null : template),
+    ...(initial || {}),
+    isDefault: initial ? !!initial.isDefault : false,
+  }));
+  const [saving, setSaving] = useState(false);
 
   function onLogoChange(e) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 500 * 1024) { toast.error('Logo must be < 500KB. Compress and retry.'); return; }
+    if (file.size > 500 * 1024) { toast.error('Logo must be under 500KB. Compress it and try again.'); return; }
     const reader = new FileReader();
-    reader.onload = () => setB(prev => ({ ...prev, logoBase64: reader.result }));
+    reader.onload = () => setF(prev => ({ ...prev, logoBase64: reader.result }));
     reader.readAsDataURL(file);
   }
 
-  async function save() {
+  async function save(e) {
+    e.preventDefault();
+    if (!String(f.name || '').trim()) { toast.error('Give this branding a name'); return; }
     setSaving(true);
-    try { await call('branding', { method: 'PUT', body: b }); toast.success('Branding saved'); }
-    catch (e) { toast.error(e.message); } finally { setSaving(false); }
+    try {
+      const body = {
+        name: f.name, firmName: f.firmName, firmAddress: f.firmAddress, firmGstin: f.firmGstin,
+        firmContact: f.firmContact, firmEmail: f.firmEmail, firmPhone: f.firmPhone,
+        bankName: f.bankName, bankAccount: f.bankAccount, bankIfsc: f.bankIfsc, upiId: f.upiId,
+        logoBase64: f.logoBase64 || '', primaryColor: f.primaryColor, footerText: f.footerText,
+        isDefault: !!f.isDefault,
+      };
+      if (initial && initial.id) {
+        await call(`brandings/${initial.id}`, { method: 'PUT', body });
+        toast.success('Branding saved');
+      } else {
+        await call('brandings', { method: 'POST', body });
+        toast.success('Branding added');
+      }
+      await onSaved();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSaving(false);
+    }
   }
 
-  if (!b) return <div>Loading...</div>;
   return (
-    <div className="space-y-4">
-      <PageHeader title="Custom Branding" subtitle="Logo, firm details, bank info — appears on all PDFs" />
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <Card className="lg:col-span-2">
-          <CardHeader><CardTitle>Firm Details</CardTitle></CardHeader>
-          <CardContent className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Firm Name"><Input value={b.firmName || ''} onChange={e => setB({ ...b, firmName: e.target.value })} /></Field>
-              <Field label="GSTIN"><Input value={b.firmGstin || ''} onChange={e => setB({ ...b, firmGstin: e.target.value })} /></Field>
-              <Field label="Email"><Input value={b.firmEmail || ''} onChange={e => setB({ ...b, firmEmail: e.target.value })} /></Field>
-              <Field label="Phone"><Input value={b.firmPhone || ''} onChange={e => setB({ ...b, firmPhone: e.target.value })} /></Field>
-              <Field label="Address" className="col-span-2"><Textarea rows={2} value={b.firmAddress || ''} onChange={e => setB({ ...b, firmAddress: e.target.value })} /></Field>
-              <Field label="Contact Line (printed on PDF)" className="col-span-2"><Input value={b.firmContact || ''} onChange={e => setB({ ...b, firmContact: e.target.value })} /></Field>
+    <Dialog open onOpenChange={(o) => { if (!o && !saving) onClose(); }}>
+      <DialogContent className="max-w-3xl w-[95vw] max-h-[90vh] overflow-y-auto p-4 sm:p-6">
+        <DialogHeader>
+          <DialogTitle>{initial && initial.id ? `Edit "${initial.name}"` : 'New branding'}</DialogTitle>
+          <DialogDescription>
+            This is what prints at the top of invoices and quotations, plus the payment details and footer.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={save} className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="sm:col-span-2 space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Branding name *"><Input value={f.name || ''} onChange={e => setF({ ...f, name: e.target.value })} placeholder="JMC & Co" required /></Field>
+                <Field label="Firm name on the PDF"><Input value={f.firmName || ''} onChange={e => setF({ ...f, firmName: e.target.value })} /></Field>
+                <Field label="GSTIN"><Input value={f.firmGstin || ''} onChange={e => setF({ ...f, firmGstin: e.target.value })} /></Field>
+                <Field label="Email"><Input value={f.firmEmail || ''} onChange={e => setF({ ...f, firmEmail: e.target.value })} /></Field>
+                <Field label="Phone"><Input value={f.firmPhone || ''} onChange={e => setF({ ...f, firmPhone: e.target.value })} /></Field>
+                <Field label="PDF accent colour">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={/^#[0-9a-fA-F]{6}$/.test(f.primaryColor || '') ? f.primaryColor : '#0f172a'}
+                      onChange={e => setF({ ...f, primaryColor: e.target.value })}
+                      className="h-9 w-12 cursor-pointer rounded border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900"
+                      aria-label="PDF accent colour"
+                    />
+                    <Input value={f.primaryColor || ''} onChange={e => setF({ ...f, primaryColor: e.target.value })} placeholder="#0f172a" />
+                  </div>
+                </Field>
+                <Field label="Address" className="col-span-2"><Textarea rows={2} value={f.firmAddress || ''} onChange={e => setF({ ...f, firmAddress: e.target.value })} /></Field>
+                <Field label="Contact line on the PDF" className="col-span-2"><Input value={f.firmContact || ''} onChange={e => setF({ ...f, firmContact: e.target.value })} /></Field>
+              </div>
+              <Separator />
+              <div className="font-semibold text-sm">Bank / UPI (prints on invoices)</div>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Bank name"><Input value={f.bankName || ''} onChange={e => setF({ ...f, bankName: e.target.value })} /></Field>
+                <Field label="Account number"><Input value={f.bankAccount || ''} onChange={e => setF({ ...f, bankAccount: e.target.value })} /></Field>
+                <Field label="IFSC"><Input value={f.bankIfsc || ''} onChange={e => setF({ ...f, bankIfsc: e.target.value })} /></Field>
+                <Field label="UPI ID"><Input value={f.upiId || ''} onChange={e => setF({ ...f, upiId: e.target.value })} /></Field>
+              </div>
+              <Field label="PDF footer text"><Input value={f.footerText || ''} onChange={e => setF({ ...f, footerText: e.target.value })} /></Field>
             </div>
-            <Separator />
-            <div className="font-semibold">Bank / UPI (printed on Invoice PDFs)</div>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Bank Name"><Input value={b.bankName || ''} onChange={e => setB({ ...b, bankName: e.target.value })} /></Field>
-              <Field label="Account Number"><Input value={b.bankAccount || ''} onChange={e => setB({ ...b, bankAccount: e.target.value })} /></Field>
-              <Field label="IFSC"><Input value={b.bankIfsc || ''} onChange={e => setB({ ...b, bankIfsc: e.target.value })} /></Field>
-              <Field label="UPI ID"><Input value={b.upiId || ''} onChange={e => setB({ ...b, upiId: e.target.value })} /></Field>
+            <div className="space-y-3">
+              <div className="font-semibold text-sm">Logo</div>
+              <div className="flex aspect-square items-center justify-center rounded-lg border-2 border-dashed bg-slate-50 dark:border-slate-700 dark:bg-slate-800/40">
+                {f.logoBase64
+                  ? <img src={f.logoBase64} alt="logo" className="max-h-full max-w-full p-3" />
+                  : <span className="text-xs text-slate-400">No logo uploaded</span>}
+              </div>
+              <label className="block">
+                <span className="sr-only">Upload logo</span>
+                <input type="file" accept="image/png,image/jpeg" onChange={onLogoChange} className="block w-full text-xs text-slate-500 file:mr-3 file:rounded-md file:border-0 file:bg-indigo-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100" />
+              </label>
+              <p className="text-[11px] text-slate-500">PNG or JPG, square, under 500KB.</p>
+              {f.logoBase64 && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setF({ ...f, logoBase64: '' })}>Remove logo</Button>
+              )}
+              <Separator />
+              <div className="flex items-start gap-2">
+                <Switch
+                  id="branding-default"
+                  checked={!!f.isDefault}
+                  onCheckedChange={v => setF({ ...f, isDefault: v })}
+                  disabled={initial ? !!initial.isDefault : false}
+                />
+                <div>
+                  <Label htmlFor="branding-default" className="text-xs">Default for new invoices and quotations</Label>
+                  {initial && initial.isDefault && (
+                    <p className="text-[11px] text-slate-500">This is the default. Make another branding the default to change it.</p>
+                  )}
+                </div>
+              </div>
             </div>
-            <Field label="PDF Footer Text"><Input value={b.footerText || ''} onChange={e => setB({ ...b, footerText: e.target.value })} /></Field>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>Logo</CardTitle></CardHeader>
-          <CardContent className="space-y-3">
-            <div className="aspect-square border-2 border-dashed rounded-lg flex items-center justify-center bg-slate-50">
-              {b.logoBase64 ? <img src={b.logoBase64} alt="logo" className="max-h-full max-w-full p-4" /> : <span className="text-slate-400 text-sm">No logo uploaded</span>}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Saving</> : (initial && initial.id ? 'Save changes' : 'Add branding')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DeleteBrandingDialog({ profile, onClose, onDone }) {
+  const { call } = useApi();
+  const [preview, setPreview] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [typed, setTyped] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await call(`brandings/${profile.id}/deletion-preview`);
+        if (!cancelled) setPreview(data.preview);
+      } catch (e) {
+        if (!cancelled) setLoadError(e.message || 'Could not work out what this would affect');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [profile.id]);
+
+  const name = String(profile.name || '').trim();
+  const matches = typed.trim() === name;
+
+  async function confirm() {
+    if (!matches || busy || !preview || preview.blocked) return;
+    setBusy(true);
+    try {
+      const res = await call(`brandings/${profile.id}`, { method: 'DELETE' });
+      toast.success(res.outcome === 'archived'
+        ? `"${name}" is kept for reprints and no longer offered on new documents`
+        : `"${name}" removed`);
+      await onDone();
+    } catch (e) {
+      toast.error(e.message || 'Could not remove the branding');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+      <DialogContent className="max-w-lg w-[95vw] max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <div className="flex items-center gap-2">
+            <div className="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/40 flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400" />
             </div>
-            <label className="block">
-              <span className="sr-only">Upload logo</span>
-              <input type="file" accept="image/png,image/jpeg" onChange={onLogoChange} className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
-            </label>
-            <p className="text-xs text-slate-500">PNG/JPG, square, max 500KB. Auto-embedded into invoice/quotation PDFs.</p>
-            {b.logoBase64 && <Button variant="outline" size="sm" onClick={() => setB({ ...b, logoBase64: '' })}>Remove Logo</Button>}
-          </CardContent>
-        </Card>
-      </div>
-      <div className="flex justify-end">
-        <Button onClick={save} disabled={saving} size="lg">{saving ? 'Saving...' : 'Save Branding'}</Button>
-      </div>
-    </div>
+            <div>
+              <DialogTitle className="text-base">Remove "{name}"?</DialogTitle>
+              <DialogDescription className="text-xs">Only this organisation's branding changes.</DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+
+        {loadError ? (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+            {loadError}
+          </div>
+        ) : !preview ? (
+          <div className="flex items-center gap-2 py-6 text-sm text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin" /> Checking what uses this branding...
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+                <Receipt className="w-3.5 h-3.5 text-slate-400" />
+                <div className="mt-1 text-lg font-bold text-slate-900 dark:text-slate-100">{preview.usage.invoices}</div>
+                <div className="text-[10px] uppercase tracking-wide text-slate-500">Invoices</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+                <FileText className="w-3.5 h-3.5 text-slate-400" />
+                <div className="mt-1 text-lg font-bold text-slate-900 dark:text-slate-100">{preview.usage.quotations}</div>
+                <div className="text-[10px] uppercase tracking-wide text-slate-500">Quotations</div>
+              </div>
+            </div>
+
+            {preview.blocked ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                {preview.blocked}
+              </div>
+            ) : preview.action === 'archive' ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+                <span className="font-semibold text-slate-800 dark:text-slate-100">Kept for reprints.</span>{' '}
+                {preview.inUse
+                  ? `${preview.usage.invoices + preview.usage.quotations} document${preview.usage.invoices + preview.usage.quotations === 1 ? '' : 's'} were issued with this branding. They keep printing with it, but it will no longer be offered on new ones.`
+                  : 'This branding is not used by any document yet, but it is the letterhead currently on record for this organisation, so it is kept rather than deleted.'}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-red-200/70 bg-red-50/60 p-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/20 dark:text-red-300">
+                <span className="font-semibold">Deleted outright.</span> No invoice or quotation uses this branding, so nothing else changes.
+              </div>
+            )}
+
+            {preview.isDefault && preview.newDefaultName && (
+              <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/50 dark:text-slate-300">
+                "{preview.newDefaultName}" becomes the default for new documents.
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="confirm-branding-name" className="text-xs text-slate-600 dark:text-slate-300">
+                Type <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{name}</span> to confirm
+              </Label>
+              <Input
+                id="confirm-branding-name"
+                autoFocus
+                autoComplete="off"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                placeholder={name}
+                className={typed && !matches ? 'border-red-300 focus-visible:ring-red-400' : ''}
+              />
+            </div>
+          </div>
+        )}
+
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button
+            type="button"
+            onClick={confirm}
+            disabled={!matches || busy || !preview || !!preview.blocked}
+            className="bg-red-600 hover:bg-red-500 text-white"
+          >
+            {busy ? <><Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> Removing</> : (preview && preview.action === 'archive' ? 'Remove from picker' : 'Delete branding')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -6446,10 +7021,10 @@ function ReceivablesView({ user, setView }) {
   const [ledgerClientId, setLedgerClientId] = useState(null);
   const [invoiceClientId, setInvoiceClientId] = useState(null);
   const [adjClient, setAdjClient] = useState(null);
-  const [branding, setBranding] = useState({});
+  const [brandings, setBrandings] = useState([]);
 
   useEffect(() => {
-    call('branding').then(b => setBranding(b.branding || {})).catch(() => {});
+    call('brandings').then(b => setBrandings(b.brandings || [])).catch(() => {});
   }, []);
 
   function handleSort(field) {
@@ -6683,9 +7258,9 @@ function ReceivablesView({ user, setView }) {
       {invoiceClientId && (
         <InvoiceForm
           initialClientId={invoiceClientId}
-          branding={branding}
+          brandings={brandings}
           onClose={() => setInvoiceClientId(null)}
-          onSaved={(inv) => { setInvoiceClientId(null); load(); generateInvoicePDF(inv, branding); }}
+          onSaved={(inv) => { setInvoiceClientId(null); load(); generateInvoicePDF(inv, resolveDocBranding(inv, brandings)); }}
         />
       )}
       {adjClient && (
