@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { MongoClient } from 'mongodb';
 import { getPostgresDb } from '@/lib/db/postgres';
+import { computeOrgDeletionPlan, ORG_SCOPED_COLLECTIONS } from '@/lib/orgs/deletion-plan';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -48,7 +49,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret';
 let cached = global._mongo;
 if (!cached) cached = global._mongo = { client: null, db: null, promise: null };
 
-const DB_FILE = '/memory/db.json';
+const DB_FILE = process.env.MOCK_DB_FILE || '/memory/db.json';
 
 function ensureDbDir() {
   try {
@@ -1393,6 +1394,26 @@ async function handle(request, ctx) {
     // -------- ORGANISATIONS --------
     if (route === 'organisations' && method === 'GET') {
       const allParam = url.searchParams.get('all');
+      const withStats = url.searchParams.get('withStats') === 'true';
+
+      // Attach per-organisation record counts so the list page can show what
+      // each organisation actually holds without loading any of the records.
+      async function withOrgStats(list) {
+        if (!withStats) return list;
+        const out = [];
+        for (const o of list) {
+          const [clients, invoices, tasks, leads, members] = await Promise.all([
+            db.collection('clients').countDocuments({ orgId: o.id }),
+            db.collection('invoices').countDocuments({ orgId: o.id }),
+            db.collection('tasks').countDocuments({ orgId: o.id }),
+            db.collection('leads').countDocuments({ orgId: o.id }),
+            db.collection('users').countDocuments({ 'orgs.orgId': o.id }),
+          ]);
+          out.push({ ...o, stats: { clients, invoices, tasks, leads, members } });
+        }
+        return out;
+      }
+
       if (allParam === 'true') {
         if (me.role !== 'admin') {
           return json({ error: 'Forbidden' }, 403);
@@ -1401,7 +1422,17 @@ async function handle(request, ctx) {
           id: { $exists: true, $ne: null, $ne: "" },
           name: { $exists: true, $ne: null, $ne: "" }
         }).toArray();
-        return json({ organisations: allOrgs });
+        const annotated = allOrgs.map(o => {
+          const mem = (me.orgs || []).find(x => x.orgId === o.id);
+          return {
+            ...o,
+            role: mem ? mem.role : null,
+            isMember: !!mem,
+            // Only an admin of that organisation may delete it.
+            canDelete: !!(mem && mem.role === 'admin'),
+          };
+        });
+        return json({ organisations: await withOrgStats(annotated), activeOrgId });
       }
 
       const orgIds = me.orgs.map(o => o.orgId);
@@ -1417,10 +1448,12 @@ async function handle(request, ctx) {
           name: o.name,
           createdAt: o.createdAt,
           createdBy: o.createdBy,
-          role: mem ? mem.role : 'staff'
+          role: mem ? mem.role : 'staff',
+          isMember: true,
+          canDelete: !!(mem && mem.role === 'admin'),
         };
       });
-      return json({ organisations: list, activeOrgId });
+      return json({ organisations: await withOrgStats(list), activeOrgId });
     }
 
     if (route === 'organisations' && method === 'POST') {
@@ -1440,6 +1473,17 @@ async function handle(request, ctx) {
       return json({ ok: true, organisation: { ...org, role: 'admin' } });
     }
 
+    if (route.startsWith('organisations/') && route.endsWith('/deletion-preview') && method === 'GET') {
+      const id = route.split('/')[1];
+      const myMembership = (me.orgs || []).find(o => o.orgId === id);
+      if (!myMembership || myMembership.role !== 'admin') {
+        return json({ error: 'Only an admin of this organisation can delete it' }, 403);
+      }
+      const plan = await computeOrgDeletionPlan(db, id, me.id);
+      if (!plan) return json({ error: 'Organisation not found' }, 404);
+      return json({ preview: plan, activeOrgId });
+    }
+
     if (route.startsWith('organisations/') && method === 'PUT') {
       const id = route.split('/')[1];
       // Only admins of this organization can edit its details
@@ -1457,30 +1501,76 @@ async function handle(request, ctx) {
 
     if (route.startsWith('organisations/') && method === 'DELETE') {
       const id = route.split('/')[1];
-      if (me.role !== 'admin') {
-        return json({ error: 'Forbidden' }, 403);
-      }
-      if (me.activeOrgId === id) {
-        return json({ error: 'Cannot delete your active organization. Please switch to another organization first.' }, 400);
+
+      const org = await db.collection('organisations').findOne({ id });
+      if (!org) return json({ error: 'Organisation not found' }, 404);
+
+      // Deleting an organisation is limited to admins of that organisation.
+      const myMembership = (me.orgs || []).find(o => o.orgId === id);
+      if (!myMembership || myMembership.role !== 'admin') {
+        return json({ error: 'Only an admin of this organisation can delete it' }, 403);
       }
 
+      const body = await request.json().catch(() => ({}));
+      const typedName = (body && body.confirmName ? String(body.confirmName) : '').trim();
+      if (!typedName) {
+        return json({ error: 'Type the organisation name to confirm deletion' }, 400);
+      }
+      if (typedName !== String(org.name || '').trim()) {
+        return json({ error: 'The name you typed does not match this organisation' }, 400);
+      }
+
+      const plan = await computeOrgDeletionPlan(db, id, me.id);
+      if (!plan) return json({ error: 'Organisation not found' }, 404);
+
+      // The person deleting must keep an account afterwards. If this is their
+      // only organisation, deleting it would delete them with it.
+      if (plan.callerIsMember && plan.callerRemainingOrgIds.length === 0) {
+        return json({
+          error: 'This is your only organisation. Create or join another organisation before deleting this one.'
+        }, 400);
+      }
+
+      const survivorOrgId = plan.callerRemainingOrgIds[0] || null;
+
+      // Users shared with another organisation keep their account and lose only
+      // this membership; users who exist only here are deleted with the org.
+      for (const u of plan.usersToUpdate) {
+        if (u.isCaller) continue;
+        await db.collection('users').updateOne({ id: u.id }, { $set: { orgs: u.remainingOrgs } });
+      }
+      if (plan.callerIsMember) {
+        const callerRemaining = (me.orgs || []).filter(o => o.orgId !== id);
+        await db.collection('users').updateOne({ id: me.id }, { $set: { orgs: callerRemaining } });
+      }
+      for (const u of plan.usersToDelete) {
+        await db.collection('users').deleteOne({ id: u.id });
+      }
+
+      // Then every record that belongs to the organisation.
+      for (const [collection] of ORG_SCOPED_COLLECTIONS) {
+        await db.collection(collection).deleteMany({ orgId: id });
+      }
       await db.collection('organisations').deleteOne({ id });
-      await db.collection('users').updateMany(
-        { "orgs.orgId": id },
-        { $pull: { orgs: { orgId: id } } }
-      );
-      await db.collection('leads').deleteMany({ orgId: id });
-      await db.collection('tasks').deleteMany({ orgId: id });
-      await db.collection('clients').deleteMany({ orgId: id });
-      await db.collection('invoices').deleteMany({ orgId: id });
-      await db.collection('quotations').deleteMany({ orgId: id });
-      await db.collection('payments').deleteMany({ orgId: id });
-      await db.collection('settings').deleteMany({ orgId: id });
-      await db.collection('whatsapp_notifications').deleteMany({ orgId: id });
-      await db.collection('activity_logs').deleteMany({ orgId: id });
 
-      logActivity(db, me, 'delete', 'organisation', id, { id });
-      return json({ ok: true });
+      // Log against an organisation the caller still belongs to, so the audit
+      // entry does not survive pointing at a deleted org.
+      const logCtx = { ...me, activeOrgId: survivorOrgId };
+      await logActivity(db, logCtx, 'delete', 'organisation', id, {
+        name: org.name,
+        usersDeleted: plan.usersToDelete.map(u => ({ id: u.id, email: u.email })),
+        usersKept: plan.usersToUpdate.map(u => ({ id: u.id, email: u.email })),
+        records: plan.totals.byCollection,
+      });
+
+      return json({
+        ok: true,
+        deletedOrg: { id: org.id, name: org.name },
+        summary: plan.totals,
+        usersDeleted: plan.usersToDelete.map(u => ({ id: u.id, name: u.name, email: u.email })),
+        usersKept: plan.usersToUpdate.map(u => ({ id: u.id, name: u.name, email: u.email })),
+        activeOrgId: survivorOrgId,
+      });
     }
 
     // -------- USERS (staff management) --------

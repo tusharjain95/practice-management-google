@@ -287,3 +287,61 @@ code {
     padding: 0.75rem !important;
   }
 }
+
+/* ---------- Motion & surface polish ---------- */
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes floatSlow {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes glowPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.35); }
+  50% { box-shadow: 0 0 0 8px rgba(99, 102, 241, 0); }
+}
+
+.animate-fade-up {
+  animation: fadeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-float {
+  animation: floatSlow 6s ease-in-out infinite;
+}
+
+.animate-glow {
+  animation: glowPulse 2.6s ease-in-out infinite;
+}
+
+/* Soft colour wash behind the page content */
+.app-surface {
+  background-image:
+    radial-gradient(1100px 380px at 8% -12%, rgba(99, 102, 241, 0.07), transparent 60%),
+    radial-gradient(900px 360px at 100% 0%, rgba(217, 70, 239, 0.06), transparent 55%);
+}
+
+.dark .app-surface {
+  background-image:
+    radial-gradient(1100px 380px at 8% -12%, rgba(99, 102, 241, 0.16), transparent 60%),
+    radial-gradient(900px 360px at 100% 0%, rgba(217, 70, 239, 0.10), transparent 55%);
+}
+
+/* Slim scrollbars inside panels */
+.scrollbar-slim::-webkit-scrollbar { width: 8px; height: 8px; }
+.scrollbar-slim::-webkit-scrollbar-track { background: transparent; }
+.scrollbar-slim::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 999px;
+}
+.scrollbar-slim::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.55); }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up,
+  .animate-float,
+  .animate-glow {
+    animation: none !important;
+  }
+}

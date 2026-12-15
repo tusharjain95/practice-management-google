@@ -363,7 +363,7 @@ function Login({ onLogin }) {
   }
 
   return (
-    <div className="min-h-screen flex bg-slate-50/50">
+    <div className="min-h-screen flex bg-gradient-to-br from-slate-50 via-white to-indigo-50/60">
       <div className="hidden lg:flex flex-1 items-center justify-center p-12 relative overflow-hidden bg-indigo-50/20 border-r border-slate-100/80">
         <div className="absolute inset-0 opacity-20">
           <div className="absolute -top-24 -left-24 w-[500px] h-[500px] bg-indigo-300 rounded-full blur-3xl animate-pulse duration-4000" />
@@ -400,7 +400,7 @@ function Login({ onLogin }) {
         </div>
       </div>
       <div className="flex-1 flex items-center justify-center p-6">
-        <Card className="w-full max-w-md shadow-xl border-slate-100 bg-white p-2">
+        <Card className="w-full max-w-md shadow-2xl shadow-indigo-500/10 border-slate-200/70 bg-white/95 backdrop-blur p-2 animate-fade-up">
           <CardHeader>
             <CardTitle className="text-2xl font-bold tracking-tight text-slate-900">Sign in</CardTitle>
             <CardDescription className="text-slate-500">Access your CA practice dashboard</CardDescription>
@@ -415,7 +415,7 @@ function Login({ onLogin }) {
                 <Label htmlFor="password" className="text-slate-700 text-xs font-semibold mb-1 block">Password</Label>
                 <Input id="password" type="password" value={password} onChange={e => setPassword(e.target.value)} required className="shadow-sm" />
               </div>
-              <Button type="submit" className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium shadow-sm transition-all py-2 cursor-pointer mt-2" disabled={loading}>
+              <Button type="submit" className="w-full bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold shadow-lg shadow-indigo-500/25 transition-all py-2 cursor-pointer mt-2" disabled={loading}>
                 {loading ? 'Signing in...' : 'Sign In'}
               </Button>
             </form>
@@ -504,15 +504,15 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
     return active ? active.name : 'Default Org';
   }, [organisations, user.activeOrgId]);
 
-  async function handleSwitchOrg(orgId) {
+  async function handleSwitchOrg(orgId, opts = {}) {
     localStorage.setItem('ca_active_org_id', orgId);
-    toast.success('Switching organization...');
+    if (!opts.silent) toast.success('Switching organization...');
     try {
       const data = await call('auth/me');
       if (data.user) {
         localStorage.setItem('ca_user', JSON.stringify(data.user));
         onUserUpdated(data.user);
-        setView('dashboard');
+        if (!opts.keepView) setView('dashboard');
       }
     } catch (e) {
       toast.error('Failed to switch organization');
@@ -580,7 +580,7 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
     }
     all.push({ key: 'quotations', label: 'Quotations', icon: FileText, perm: 'quotations' });
     if (user.role === 'admin') {
-      all.push({ key: 'organisations', label: 'Organizations', icon: Building2, perm: 'organisations' });
+      all.push({ key: 'organisations', label: 'Organisations', icon: Building2, perm: 'organisations' });
       all.push({ key: 'compliances', label: 'Compliances', icon: ClipboardCheck, perm: 'compliances' });
       all.push({ key: 'users', label: 'Staff', icon: Users, perm: 'users' });
       all.push({ key: 'branding', label: 'Branding', icon: Palette, perm: 'branding' });
@@ -598,7 +598,7 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
   }
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950">
       {/* Mobile backdrop */}
       {sidebarOpen && (
         <div
@@ -610,13 +610,17 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
 
       {/* Sidebar — fixed on mobile (slide-out), static on desktop */}
       <aside className={`
-        fixed md:static inset-y-0 left-0 z-40 w-64 bg-white text-slate-700 flex flex-col border-r border-slate-100/80 shadow-sm md:shadow-none
+        fixed md:static inset-y-0 left-0 z-40 w-64 flex flex-col
+        bg-gradient-to-b from-white via-white to-indigo-50/70
+        dark:from-slate-950 dark:via-slate-900 dark:to-indigo-950/40
+        text-slate-700 dark:text-slate-200 border-r border-slate-200/70 dark:border-slate-800/80
+        shadow-[0_0_50px_-28px_rgba(79,70,229,0.55)] md:shadow-none
         transform transition-transform duration-200 md:translate-x-0
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
       `}>
-        <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+        <div className="p-4 border-b border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 flex items-center justify-center shadow-lg shadow-indigo-500/30">
               <Briefcase className="w-5 h-5 text-white" />
             </div>
             <div>
@@ -634,7 +638,7 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
         </div>
 
         {/* Organization Switcher */}
-        <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/50">
+        <div className="px-3 py-3 border-b border-slate-200/60 dark:border-slate-800/70">
           <label className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
             Active Organization
           </label>
@@ -682,18 +686,18 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
             <button
               key={item.key}
               onClick={() => navigate(item.key)}
-              className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-xs font-medium transition ${
-                view === item.key 
-                  ? 'bg-indigo-50 text-indigo-600 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.4)]' 
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              className={`group w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-all duration-200 ${
+                view === item.key
+                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/25 translate-x-0.5'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white hover:translate-x-0.5'
               }`}
             >
-              <item.icon className={`w-4 h-4 ${view === item.key ? 'text-indigo-600' : 'text-slate-400'}`} />
+              <item.icon className={`w-4 h-4 transition-colors ${view === item.key ? 'text-white' : 'text-slate-400 group-hover:text-indigo-500 dark:group-hover:text-indigo-400'}`} />
               {item.label}
             </button>
           ))}
         </nav>
-        <div className="p-3 border-t border-slate-100">
+        <div className="p-3 border-t border-slate-200/60 dark:border-slate-800/70">
           {!isAppInstalled && (
             <Button
               variant="outline"
@@ -718,7 +722,7 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
         </div>
       </aside>
 
-      <main className="flex-1 overflow-auto min-w-0">
+      <main className="app-surface flex-1 overflow-auto min-w-0">
         <TopBar user={user} setView={setView} onMenuClick={() => setSidebarOpen(true)} activeOrgName={activeOrgName} onOpenProfile={() => setProfileOpen(true)} theme={theme} setTheme={setTheme} />
         <div className="p-3 sm:p-4 md:p-6 max-w-[1400px] mx-auto">
           {view === 'dashboard' && <Dashboard user={user} setView={setView} onOpenProfile={() => setProfileOpen(true)} />}
@@ -734,7 +738,7 @@ function Shell({ user, onUserUpdated, view, viewParams, setView, onLogout, theme
           {view === 'users' && <UsersView user={user} />}
           {view === 'branding' && <BrandingView user={user} />}
           {view === 'compliances' && <CompliancesView user={user} />}
-          {view === 'organisations' && <OrganisationsAdminView user={user} />}
+          {view === 'organisations' && <OrganisationsView user={user} setView={setView} onSwitchOrg={handleSwitchOrg} />}
           {view === 'backup' && <BackupView user={user} />}
         </div>
       </main>
@@ -1234,7 +1238,7 @@ function TopBar({ user, setView, onMenuClick, activeOrgName, onOpenProfile, them
   const total = results ? (results.leads.length + results.tasks.length + results.clients.length + results.invoices.length + results.quotations.length) : 0;
 
   return (
-    <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30">
+    <div className="sticky top-0 z-30 border-b border-slate-200/70 dark:border-slate-800/70 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl">
       <div className="max-w-[1400px] mx-auto px-3 sm:px-4 md:px-6 py-2 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-4">
         <button
           className="md:hidden p-2 -ml-1 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md shrink-0"
@@ -1429,7 +1433,7 @@ function Dashboard({ user, setView, onOpenProfile }) {
     ];
     return (
       <div className="space-y-6">
-        <PageHeader title={`Welcome, ${user.name}`} subtitle="Your tasks and efficiency at a glance" />
+        <WelcomeHero user={user} setView={setView} subtitle="Your tasks and efficiency at a glance" />
         <TelegramBanner user={user} onOpenProfile={onOpenProfile} />
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
           {cards.map(c => <StatCard key={c.label} {...c} />)}
@@ -1542,7 +1546,7 @@ function Dashboard({ user, setView, onOpenProfile }) {
 
   return (
     <div className="space-y-6">
-      <PageHeader title={`Welcome, ${user.name}`} subtitle="Practice overview — drill down into performance, department notices, and lead pipelines" />
+      <WelcomeHero user={user} setView={setView} subtitle="Practice overview — drill down into performance, department notices, and lead pipelines" />
       <TelegramBanner user={user} onOpenProfile={onOpenProfile} />
 
       {/* Practice Efficiency Markers Hero Card */}
@@ -1886,19 +1890,50 @@ function StatCard({ label, value, icon: Icon, color, goto }) {
   return (
     <Card
       onClick={goto}
-      className={`transition group ${goto ? 'cursor-pointer hover:shadow-md hover:-translate-y-0.5 hover:border-indigo-300 dark:hover:border-indigo-800' : ''}`}
+      className={`group relative overflow-hidden transition-all duration-300 border-slate-200/80 dark:border-slate-800 ${goto ? 'cursor-pointer hover:-translate-y-1 hover:shadow-xl hover:border-indigo-300 dark:hover:border-indigo-800' : ''}`}
     >
-      <CardContent className="p-4">
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-indigo-500/0 via-violet-500/0 to-fuchsia-500/0 opacity-0 transition-opacity duration-300 group-hover:from-indigo-500/5 group-hover:to-fuchsia-500/5 group-hover:opacity-100" />
+      <CardContent className="relative p-4">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-sm text-slate-500 dark:text-slate-400">{label}</span>
-          <div className={`w-8 h-8 rounded-lg ${color} flex items-center justify-center`}>
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</span>
+          <div className={`w-8 h-8 rounded-lg ${color} flex items-center justify-center transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3`}>
             <Icon className="w-4 h-4" />
           </div>
         </div>
         <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">{value}</div>
-        {goto && <div className="text-[10px] text-indigo-500 dark:text-indigo-400 font-medium mt-1 group-hover:underline">View details →</div>}
+        {goto && <div className="mt-1 text-[10px] font-medium text-indigo-500 dark:text-indigo-400 opacity-0 transition-opacity duration-300 group-hover:opacity-100">View details →</div>}
       </CardContent>
     </Card>
+  );
+}
+
+function WelcomeHero({ user, subtitle, setView }) {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  const firstName = (user.name || '').split(' ')[0] || 'there';
+  return (
+    <div className="animate-fade-up relative overflow-hidden rounded-2xl border border-indigo-300/40 dark:border-indigo-900/60 bg-gradient-to-br from-indigo-600 via-violet-600 to-indigo-800 p-5 sm:p-6 text-white shadow-xl shadow-indigo-500/20">
+      <div className="pointer-events-none absolute -right-12 -top-20 h-56 w-56 rounded-full bg-white/10 blur-3xl" />
+      <div className="pointer-events-none absolute -bottom-24 right-28 h-48 w-48 rounded-full bg-fuchsia-400/25 blur-3xl" />
+      <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/70">{today}</div>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight">{greeting}, {firstName}</h1>
+          <p className="mt-1 max-w-xl text-sm text-white/80">{subtitle}</p>
+        </div>
+        {user.role === 'admin' && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setView('organisations')} className="bg-white/15 text-white border border-white/25 hover:bg-white/25 backdrop-blur-sm">
+              <Building2 className="w-3.5 h-3.5 mr-1.5" /> Organisations
+            </Button>
+            <Button size="sm" onClick={() => setView('users')} className="bg-white/15 text-white border border-white/25 hover:bg-white/25 backdrop-blur-sm">
+              <Users className="w-3.5 h-3.5 mr-1.5" /> Staff
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -1926,6 +1961,7 @@ function PageHeader({ title, subtitle, action }) {
   return (
     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4 mb-2">
       <div className="min-w-0">
+        <div className="mb-1.5 h-1 w-9 rounded-full bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500" />
         <h1 className="text-xl sm:text-2xl font-bold tracking-tight truncate text-slate-900 dark:text-slate-100">{title}</h1>
         {subtitle && <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">{subtitle}</p>}
       </div>
@@ -9647,196 +9683,562 @@ function BackupView({ user }) {
   );
 }
 
-function OrganisationsAdminView({ user }) {
+// =================== ORGANISATIONS ===================
+const ORG_ACCENTS = [
+  { bar: 'from-indigo-500 via-violet-500 to-fuchsia-500', chip: 'from-indigo-500 to-violet-500', glow: 'shadow-indigo-500/25' },
+  { bar: 'from-sky-500 via-cyan-500 to-teal-400', chip: 'from-sky-500 to-cyan-500', glow: 'shadow-sky-500/25' },
+  { bar: 'from-amber-500 via-orange-500 to-rose-500', chip: 'from-amber-500 to-orange-500', glow: 'shadow-amber-500/25' },
+  { bar: 'from-emerald-500 via-teal-500 to-cyan-500', chip: 'from-emerald-500 to-teal-500', glow: 'shadow-emerald-500/25' },
+  { bar: 'from-rose-500 via-pink-500 to-purple-500', chip: 'from-rose-500 to-pink-500', glow: 'shadow-rose-500/25' },
+];
+
+function orgAccent(seed) {
+  const s = String(seed || 'org');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 9973;
+  return ORG_ACCENTS[h % ORG_ACCENTS.length];
+}
+
+function orgInitials(name) {
+  const parts = String(name || '?').trim().split(/\s+/).slice(0, 2);
+  return parts.map(p => p[0] ? p[0].toUpperCase() : '').join('') || '?';
+}
+
+function OrgAvatar({ name, id, size = 'md' }) {
+  const accent = orgAccent(id || name);
+  const dims = size === 'sm' ? 'w-8 h-8 text-[11px]' : 'w-11 h-11 text-sm';
+  return (
+    <div className={`${dims} shrink-0 rounded-xl bg-gradient-to-br ${accent.chip} text-white font-bold flex items-center justify-center shadow-md ${accent.glow}`}>
+      {orgInitials(name)}
+    </div>
+  );
+}
+
+function OrgStatCell({ icon: Icon, label, value }) {
+  return (
+    <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-2.5 py-2">
+      <div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+        <Icon className="w-3 h-3" /> {label}
+      </div>
+      <div className="mt-0.5 text-base font-bold text-slate-800 dark:text-slate-100">{value ?? 0}</div>
+    </div>
+  );
+}
+
+function OrganisationsView({ user, setView, onSwitchOrg }) {
   const { call } = useApi();
-  const [organisations, setOrganisations] = useState([]);
+  const [orgs, setOrgs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [orgName, setOrgName] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [query, setQuery] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [renameTarget, setRenameTarget] = useState(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [switching, setSwitching] = useState(null);
+
+  const isAdmin = user.role === 'admin';
 
   async function load() {
     setLoading(true);
     try {
-      const data = await call('organisations?all=true');
-      if (data.organisations) {
-        setOrganisations(data.organisations);
-      }
+      const path = isAdmin ? 'organisations?all=true&withStats=true' : 'organisations?withStats=true';
+      const data = await call(path);
+      setOrgs(data.organisations || []);
     } catch (e) {
-      toast.error(e.message || 'Failed to load organizations');
+      toast.error(e.message || 'Could not load organisations');
     } finally {
       setLoading(false);
     }
   }
 
-  useEffect(() => {
-    load();
-  }, []);
+  useEffect(() => { load(); }, [user.activeOrgId]);
 
-  async function handleSave(e) {
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return orgs;
+    return orgs.filter(o => (o.name || '').toLowerCase().includes(q));
+  }, [orgs, query]);
+
+  const totals = useMemo(() => orgs.reduce((acc, o) => {
+    acc.clients += (o.stats && o.stats.clients) || 0;
+    acc.invoices += (o.stats && o.stats.invoices) || 0;
+    acc.members += (o.stats && o.stats.members) || 0;
+    return acc;
+  }, { clients: 0, invoices: 0, members: 0 }), [orgs]);
+
+  async function handleCreate(e) {
     e.preventDefault();
-    if (!orgName.trim()) return;
-    setSaving(true);
+    const name = newName.trim();
+    if (!name) return;
+    setCreating(true);
     try {
-      if (editing) {
-        await call(`organisations/${editing.id}`, {
-          method: 'PUT',
-          body: { name: orgName.trim() }
-        });
-        toast.success('Organization updated successfully');
-      } else {
-        await call('organisations', {
-          method: 'POST',
-          body: { name: orgName.trim() }
-        });
-        toast.success('Organization created successfully');
+      const data = await call('organisations', { method: 'POST', body: { name } });
+      if (data.ok) {
+        toast.success(`"${name}" is ready`);
+        setNewName('');
+        setCreateOpen(false);
+        if (data.organisation && data.organisation.id && onSwitchOrg) {
+          await onSwitchOrg(data.organisation.id);
+        } else {
+          load();
+        }
       }
-      setOpen(false);
-      setEditing(null);
-      setOrgName('');
-      load();
     } catch (e) {
-      toast.error(e.message || 'Failed to save organization');
+      toast.error(e.message || 'Could not create the organisation');
     } finally {
-      setSaving(false);
+      setCreating(false);
     }
   }
 
-  async function handleDelete(id, name) {
-    if (user.activeOrgId === id) {
-      toast.error('Cannot delete your active organization. Please switch to another organization first.');
-      return;
-    }
-    if (!confirm(`Are you sure you want to delete the organization "${name}"? This will permanently delete all leads, tasks, clients, invoices, and payments associated with it and revoke access for all members!`)) {
-      return;
-    }
+  async function handleRename(e) {
+    e.preventDefault();
+    const name = renameValue.trim();
+    if (!name || !renameTarget) return;
+    setRenaming(true);
     try {
-      await call(`organisations/${id}`, { method: 'DELETE' });
-      toast.success('Organization and all its data deleted successfully');
+      await call(`organisations/${renameTarget.id}`, { method: 'PUT', body: { name } });
+      toast.success('Organisation renamed');
+      setRenameTarget(null);
+      setRenameValue('');
       load();
     } catch (e) {
-      toast.error(e.message || 'Failed to delete organization');
+      toast.error(e.message || 'Could not rename the organisation');
+    } finally {
+      setRenaming(false);
+    }
+  }
+
+  async function handleSwitch(org) {
+    if (org.id === user.activeOrgId || !onSwitchOrg) return;
+    setSwitching(org.id);
+    try {
+      await onSwitchOrg(org.id, { keepView: true, silent: true });
+      await load();
+    } finally {
+      setSwitching(null);
     }
   }
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title="Organizations Management"
-        subtitle="View, create, rename, or delete all organizations across the entire system"
-        action={
-          <Button onClick={() => { setEditing(null); setOrgName(''); setOpen(true); }}>
-            <Plus className="w-4 h-4 mr-2" />New Organization
-          </Button>
-        }
-      />
+    <div className="space-y-5">
+      {/* Hero */}
+      <div className="animate-fade-up relative overflow-hidden rounded-2xl border border-indigo-200/60 dark:border-indigo-900/60 bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 p-5 sm:p-6 text-white shadow-xl shadow-indigo-500/20">
+        <div className="pointer-events-none absolute -right-16 -top-24 h-64 w-64 rounded-full bg-white/15 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-28 left-8 h-64 w-64 rounded-full bg-fuchsia-300/25 blur-3xl" />
+        <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-white/75">
+              <Building2 className="h-3.5 w-3.5" /> Organisations
+            </div>
+            <h1 className="mt-1.5 text-2xl sm:text-[26px] font-bold tracking-tight">Every organisation in one place</h1>
+            <p className="mt-1.5 max-w-xl text-sm text-white/80">
+              Switch between organisations, rename them, or remove one together with the users and records that live only inside it.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 backdrop-blur-sm">
+              <div className="text-[10px] uppercase tracking-wider text-white/70">Organisations</div>
+              <div className="text-lg font-bold leading-tight">{orgs.length}</div>
+            </div>
+            <div className="rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 backdrop-blur-sm">
+              <div className="text-[10px] uppercase tracking-wider text-white/70">Clients</div>
+              <div className="text-lg font-bold leading-tight">{totals.clients}</div>
+            </div>
+            <div className="rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 backdrop-blur-sm">
+              <div className="text-[10px] uppercase tracking-wider text-white/70">Members</div>
+              <div className="text-lg font-bold leading-tight">{totals.members}</div>
+            </div>
+            <Button onClick={() => setCreateOpen(true)} className="bg-white text-indigo-700 hover:bg-white/90 shadow-md">
+              <Plus className="w-4 h-4 mr-1.5" /> New organisation
+            </Button>
+          </div>
+        </div>
+      </div>
 
-      <Card>
-        <CardContent className="pt-4">
-          {loading ? (
-            <div className="py-8 text-center text-slate-500 text-sm">Loading organizations...</div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Organization Name</TableHead>
-                  <TableHead>ID</TableHead>
-                  <TableHead>Created Date</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {organisations.map(org => (
-                  <TableRow key={org.id} className="hover:bg-slate-50">
-                    <TableCell className="font-medium text-slate-900">
-                      <div className="flex items-center gap-2">
-                        <span>{org.name}</span>
-                        {user.activeOrgId === org.id && (
-                          <Badge variant="outline" className="bg-indigo-50 text-indigo-700 border-indigo-200">
-                            Active
-                          </Badge>
+      {/* Filter bar */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative w-full sm:max-w-sm">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search organisations..."
+            className="pl-9 bg-white dark:bg-slate-900"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            {filtered.length} of {orgs.length} shown
+          </span>
+          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </Button>
+        </div>
+      </div>
+
+      {loading && orgs.length === 0 ? (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {[0, 1, 2].map(i => (
+            <div key={i} className="h-44 animate-pulse rounded-2xl border border-slate-200/70 bg-slate-100/70 dark:border-slate-800 dark:bg-slate-800/40" />
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
+        <Card className="border-dashed">
+          <CardContent className="flex flex-col items-center justify-center gap-2 py-14 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 flex items-center justify-center">
+              <Building className="w-6 h-6 text-indigo-500" />
+            </div>
+            <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+              {orgs.length === 0 ? 'No organisations yet' : 'Nothing matches that search'}
+            </div>
+            <div className="max-w-sm text-xs text-slate-500 dark:text-slate-400">
+              {orgs.length === 0
+                ? 'Create your first organisation to keep a separate set of clients, invoices and staff.'
+                : 'Try a different name, or clear the search to see every organisation.'}
+            </div>
+            {orgs.length === 0 && (
+              <Button size="sm" className="mt-2" onClick={() => setCreateOpen(true)}>
+                <Plus className="w-4 h-4 mr-1.5" /> New organisation
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {filtered.map((org, i) => {
+            const accent = orgAccent(org.id || org.name);
+            const active = org.id === user.activeOrgId;
+            const onlyOrg = orgs.length === 1;
+            return (
+              <div
+                key={org.id}
+                className={`animate-fade-up group relative overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-xl dark:bg-slate-900 ${active ? 'border-indigo-300 ring-1 ring-indigo-200 dark:border-indigo-800 dark:ring-indigo-900' : 'border-slate-200/80 dark:border-slate-800'}`}
+                style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}
+              >
+                <div className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${accent.bar}`} />
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <OrgAvatar name={org.name} id={org.id} />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100" title={org.name}>{org.name}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {org.role || 'member'}
+                        </span>
+                        {active && (
+                          <span className="flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" /> Active
+                          </span>
+                        )}
+                        {org.isMember === false && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                            Not a member
+                          </span>
                         )}
                       </div>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-slate-500">{org.id}</TableCell>
-                    <TableCell className="text-xs text-slate-500">
-                      {org.createdAt ? new Date(org.createdAt).toLocaleDateString() : 'N/A'}
-                    </TableCell>
-                    <TableCell className="text-right">
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center">
+                    {org.canDelete && (
                       <Button
-                        size="sm"
                         variant="ghost"
-                        onClick={() => {
-                          setEditing(org);
-                          setOrgName(org.name);
-                          setOpen(true);
-                        }}
-                        title="Rename Organization"
+                        size="icon"
+                        className="h-8 w-8 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                        title="Rename organisation"
+                        onClick={() => { setRenameTarget(org); setRenameValue(org.name || ''); }}
                       >
-                        <Edit className="w-4 h-4 text-slate-600" />
+                        <Edit className="w-4 h-4" />
                       </Button>
+                    )}
+                    {org.canDelete && (
                       <Button
-                        size="sm"
                         variant="ghost"
-                        onClick={() => handleDelete(org.id, org.name)}
-                        title="Delete Organization"
-                        disabled={user.activeOrgId === org.id}
-                        className={user.activeOrgId === org.id ? 'opacity-40 cursor-not-allowed' : ''}
+                        size="icon"
+                        className="h-8 w-8 text-red-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                        title={onlyOrg ? 'You need another organisation before deleting this one' : 'Delete organisation'}
+                        disabled={onlyOrg}
+                        onClick={() => setDeleteTarget(org)}
                       >
-                        <Trash2 className="w-4 h-4 text-red-500" />
+                        <Trash2 className="w-4 h-4" />
                       </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {organisations.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={4} className="text-center text-slate-500 py-8">
-                      No organizations found.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                    )}
+                  </div>
+                </div>
 
-      {open && (
-        <Dialog open onOpenChange={() => { if (!saving) { setOpen(false); setEditing(null); } }}>
-          <DialogContent className="max-w-md w-[95vw] max-h-[90vh] overflow-y-auto p-4 sm:p-6">
-            <DialogHeader>
-              <DialogTitle>{editing ? 'Rename Organization' : 'Create New Organization'}</DialogTitle>
-              <DialogDescription>
-                {editing ? 'Change the name of the organization.' : 'Add a new organization to the practice management system.'}
-              </DialogDescription>
-            </DialogHeader>
-            <form onSubmit={handleSave}>
-              <div className="space-y-4 py-4">
-                <div className="space-y-2">
-                  <Label htmlFor="org-name-modal">Organization Name</Label>
-                  <Input
-                    id="org-name-modal"
-                    value={orgName}
-                    onChange={e => setOrgName(e.target.value)}
-                    placeholder="Enter organization name"
-                    required
-                  />
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <OrgStatCell icon={Building2} label="Clients" value={org.stats ? org.stats.clients : 0} />
+                  <OrgStatCell icon={Receipt} label="Invoices" value={org.stats ? org.stats.invoices : 0} />
+                  <OrgStatCell icon={ListChecks} label="Tasks" value={org.stats ? org.stats.tasks : 0} />
+                  <OrgStatCell icon={Users} label="Members" value={org.stats ? org.stats.members : 0} />
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                    {org.createdAt ? `Created ${new Date(org.createdAt).toLocaleDateString()}` : 'Created date not recorded'}
+                  </span>
+                  {org.isMember === false ? (
+                    <span className="text-[11px] font-medium text-slate-400">Ask an admin for access</span>
+                  ) : active ? (
+                    <span className="flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                      <CheckCheck className="w-3.5 h-3.5" /> You are here
+                    </span>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      disabled={switching === org.id}
+                      onClick={() => handleSwitch(org)}
+                    >
+                      {switching === org.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <><ArrowRight className="w-3.5 h-3.5 mr-1" /> Open</>}
+                    </Button>
+                  )}
                 </div>
               </div>
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => { setOpen(false); setEditing(null); }} disabled={saving}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={saving}>
-                  {saving ? 'Saving...' : editing ? 'Save Changes' : 'Create Organization'}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Create */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="max-w-md w-[95vw]">
+          <DialogHeader>
+            <DialogTitle>New organisation</DialogTitle>
+            <DialogDescription>
+              Each organisation keeps its own clients, invoices, tasks and staff.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreate}>
+            <div className="space-y-2 py-3">
+              <Label htmlFor="new-org-name">Organisation name</Label>
+              <Input
+                id="new-org-name"
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="e.g. Branch office, second firm"
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)} disabled={creating}>Cancel</Button>
+              <Button type="submit" disabled={creating || !newName.trim()}>
+                {creating ? <><Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> Creating</> : 'Create organisation'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename */}
+      <Dialog open={!!renameTarget} onOpenChange={(o) => { if (!o && !renaming) setRenameTarget(null); }}>
+        <DialogContent className="max-w-md w-[95vw]">
+          <DialogHeader>
+            <DialogTitle>Rename organisation</DialogTitle>
+            <DialogDescription>The new name appears everywhere this organisation is listed.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleRename}>
+            <div className="space-y-2 py-3">
+              <Label htmlFor="rename-org">Organisation name</Label>
+              <Input
+                id="rename-org"
+                autoFocus
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRenameTarget(null)} disabled={renaming}>Cancel</Button>
+              <Button type="submit" disabled={renaming || !renameValue.trim()}>
+                {renaming ? 'Saving...' : 'Save name'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {deleteTarget && (
+        <DeleteOrgDialog
+          org={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={async (result) => {
+            setDeleteTarget(null);
+            toast.success(`"${result.deletedOrg.name}" deleted`);
+            if (result.activeOrgId && result.activeOrgId !== user.activeOrgId && onSwitchOrg) {
+              await onSwitchOrg(result.activeOrgId, { keepView: true, silent: true });
+            }
+            await load();
+          }}
+        />
       )}
     </div>
+  );
+}
+
+function DeleteOrgDialog({ org, onClose, onDeleted }) {
+  const { call } = useApi();
+  const [preview, setPreview] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [typed, setTyped] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await call(`organisations/${org.id}/deletion-preview`);
+        if (!cancelled) setPreview(data.preview);
+      } catch (e) {
+        if (!cancelled) setLoadError(e.message || 'Could not work out what this would delete');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [org.id]);
+
+  const name = String(org.name || '').trim();
+  const matches = typed.trim() === name;
+
+  const headline = [
+    { key: 'clients', label: 'Clients', icon: Building2 },
+    { key: 'invoices', label: 'Invoices', icon: Receipt },
+    { key: 'tasks', label: 'Tasks', icon: ListChecks },
+    { key: 'leads', label: 'Leads', icon: Target },
+  ];
+  const others = preview ? preview.records.filter(r => !['clients', 'invoices', 'tasks', 'leads'].includes(r.collection) && r.count > 0) : [];
+
+  async function confirmDelete() {
+    if (!matches || deleting) return;
+    setDeleting(true);
+    try {
+      const result = await call(`organisations/${org.id}`, { method: 'DELETE', body: { confirmName: typed.trim() } });
+      await onDeleted(result);
+    } catch (e) {
+      toast.error(e.message || 'Could not delete the organisation');
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !deleting) onClose(); }}>
+      <DialogContent className="max-w-lg w-[95vw] max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <div className="flex items-center gap-2">
+            <div className="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/40 flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400" />
+            </div>
+            <div>
+              <DialogTitle className="text-base">Delete "{name}"?</DialogTitle>
+              <DialogDescription className="text-xs">This cannot be undone.</DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+
+        {loadError ? (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+            {loadError}
+          </div>
+        ) : !preview ? (
+          <div className="flex items-center gap-2 py-6 text-sm text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin" /> Working out exactly what will be deleted...
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {headline.map(h => (
+                <div key={h.key} className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+                  <h.icon className="w-3.5 h-3.5 text-slate-400" />
+                  <div className="mt-1 text-lg font-bold text-slate-900 dark:text-slate-100">{preview.totals.byCollection[h.key] || 0}</div>
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">{h.label}</div>
+                </div>
+              ))}
+            </div>
+
+            {others.length > 0 && (
+              <div className="rounded-lg border border-slate-200 p-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">Also deleted: </span>
+                {others.map(r => `${r.count} ${r.label.toLowerCase()}`).join(' · ')}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-red-200/70 bg-red-50/60 p-3 dark:border-red-900/50 dark:bg-red-950/20">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-red-700 dark:text-red-300">
+                <Users className="w-3.5 h-3.5" /> Staff accounts deleted with this organisation ({preview.usersToDelete.length})
+              </div>
+              {preview.usersToDelete.length === 0 ? (
+                <div className="mt-1 text-xs text-red-600/80 dark:text-red-300/80">
+                  None. Every member also belongs to another organisation.
+                </div>
+              ) : (
+                <ul className="mt-2 space-y-1">
+                  {preview.usersToDelete.map(u => (
+                    <li key={u.id} className="flex items-center justify-between gap-2 text-xs text-red-800 dark:text-red-200">
+                      <span className="truncate font-medium">{u.name}</span>
+                      <span className="shrink-0 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-red-700 dark:bg-red-900/40 dark:text-red-200">
+                        only here
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {preview.usersToUpdate.length > 0 && (
+              <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                  <UserCheck className="w-3.5 h-3.5" /> Accounts kept, membership removed ({preview.usersToUpdate.length})
+                </div>
+                <ul className="mt-2 space-y-1">
+                  {preview.usersToUpdate.map(u => (
+                    <li key={u.id} className="flex items-center justify-between gap-2 text-xs text-emerald-800 dark:text-emerald-200">
+                      <span className="truncate font-medium">{u.name}</span>
+                      <span className="shrink-0 text-[10px] font-semibold uppercase text-emerald-700/80 dark:text-emerald-300/80">
+                        stays in {u.remainingOrgCount} other organisation{u.remainingOrgCount === 1 ? '' : 's'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/50 dark:text-slate-300">
+              Organisations and records outside this one are not touched.
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="confirm-org-name" className="text-xs text-slate-600 dark:text-slate-300">
+                Type <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{name}</span> to confirm
+              </Label>
+              <Input
+                id="confirm-org-name"
+                autoFocus
+                autoComplete="off"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                placeholder={name}
+                className={typed && !matches ? 'border-red-300 focus-visible:ring-red-400' : ''}
+              />
+            </div>
+          </div>
+        )}
+
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" onClick={onClose} disabled={deleting}>Cancel</Button>
+          <Button
+            type="button"
+            onClick={confirmDelete}
+            disabled={!matches || deleting || !preview}
+            className="bg-red-600 hover:bg-red-500 text-white"
+          >
+            {deleting ? <><Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> Deleting</> : 'Delete organisation permanently'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
